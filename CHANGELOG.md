@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 - `WriteBehind::close` and `close_with` wait for no further reply once a write has failed with `Timeout` or
   `WriteTimeout`. They used to give the attribute update's reply and `CLOSE`'s a full budget each, so on a
