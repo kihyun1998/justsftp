@@ -659,6 +659,43 @@ async fn close_goes_out_behind_the_reads_still_due() {
     far.silent().await;
 }
 
+/// A `READ` reply that does not come in time ends the wait for the rest: three silent `READ`s cost
+/// `close` one budget, not three.
+#[tokio::test(start_paused = true)]
+async fn closing_on_silent_reads_waits_for_one_budget() {
+    let config = Config {
+        request_timeout: Duration::from_secs(3),
+        ..Config::default()
+    };
+    let (session, mut far) = connect_with(config, 256 * 1024).await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(4))
+            .await
+            .unwrap();
+        r.next().await.unwrap().unwrap();
+        let closing = tokio::time::Instant::now();
+        let closed = r.close().await;
+        (closed, closing.elapsed())
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(4).await;
+        far.answer(&reads[0]).await;
+        let c = far.at_once(CLOSE).await;
+        far.status(c.id, FX_OK).await;
+    };
+    let ((closed, took), ()) = tokio::join!(client, server);
+    closed.unwrap();
+    assert!(
+        (Duration::from_secs(3)..Duration::from_secs(4)).contains(&took),
+        "closing took {took:?}"
+    );
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
+}
+
 const SOME: &[u8] = &[0x5A; 100];
 
 /// Writes return with their replies still due, up to `depth`; the next one waits for the oldest.

@@ -111,8 +111,9 @@ No record in this repository. The maintainer's decisions and their reasons are o
   `close_goes_out_behind_the_reads_still_due`). A server answering in order puts `CLOSE`'s reply behind
   theirs, so waiting on that reply alone charges all of them to one budget: a stop on a slow link came
   back `Timeout`, losing `Download::stopped` (`a_stop_on_a_slow_link_still_says_it_stopped`). A `READ`
-  reply that does not come in time ends the wait for the rest, and `CLOSE`'s own reply is then waited for.
-  It rests on § 6.1, as `WriteBehind` does, below.
+  reply that does not come in time ends the wait for the rest
+  (`closing_on_silent_reads_waits_for_one_budget`), and `CLOSE`'s own reply is then waited for. It rests on
+  § 6.1, as `WriteBehind` does, below.
 - **Only a stop with `READ`s still due saves the round trip.** At `EOF` or a failure `next` has given up
   what was due, so `close` waits for `CLOSE` alone, as before. Measured 2026-12-28 on a prototype of this
   order against `fce20c5`, OpenSSH 9.6p1's `sftp-server` in WSL2 over a pipe, not through `sshd`, its
