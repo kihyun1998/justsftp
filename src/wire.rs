@@ -1,9 +1,5 @@
-//! The wire cursor: fields in and out of one packet body, and the outer frame. Hand-rolled, with no
-//! `serde` (docs/map/invariant/paths-are-bytes.md, docs/map/territory/wire-cursor.md).
-
 use crate::error::{Error, Result};
 
-/// Reads fields out of one already-framed packet body, borrowing it.
 #[derive(Debug, Clone)]
 pub(crate) struct Reader<'a> {
     buf: &'a [u8],
@@ -23,8 +19,6 @@ impl<'a> Reader<'a> {
         self.remaining() == 0
     }
 
-    /// The next `n` bytes, or `Truncated` with both numbers. Every read goes through here
-    /// (docs/map/invariant/the-far-end-sizes-nothing.md).
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.remaining() < n {
             return Err(Error::Truncated {
@@ -49,20 +43,17 @@ impl<'a> Reader<'a> {
         ]))
     }
 
-    /// An SSH `string`: a `u32` count and then exactly that many bytes, handed back **as bytes**.
+    // An SSH `string`: a `u32` count and then exactly that many bytes.
     pub(crate) fn string(&mut self) -> Result<Vec<u8>> {
         let n = self.u32()? as usize;
         Ok(self.take(n)?.to_vec())
     }
 
-    /// A field the spec defines as text, decoded lossily. Only the STATUS error message and its
-    /// language tag may call this (docs/map/invariant/paths-are-bytes.md).
     pub(crate) fn text(&mut self) -> Result<String> {
         let bytes = self.string()?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Everything not yet read, consumed. For a body whose layout the reader does not know.
     pub(crate) fn rest(&mut self) -> &'a [u8] {
         let out = &self.buf[self.pos..];
         self.pos = self.buf.len();
@@ -70,7 +61,6 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Builds one packet body.
 #[derive(Debug, Default)]
 pub(crate) struct Writer {
     buf: Vec<u8>,
@@ -89,13 +79,12 @@ impl Writer {
         self.buf.extend_from_slice(&v.to_be_bytes());
     }
 
-    /// An SSH `string`. Takes bytes, because on this wire that is what a string is.
+    // An SSH `string`. Takes bytes, because on this wire that is what a string is.
     pub(crate) fn string(&mut self, v: &[u8]) {
         self.u32(v.len() as u32);
         self.buf.extend_from_slice(v);
     }
 
-    /// Bytes appended as they are, with no length prefix.
     pub(crate) fn raw(&mut self, v: &[u8]) {
         self.buf.extend_from_slice(v);
     }
@@ -105,8 +94,7 @@ impl Writer {
     }
 }
 
-/// Wraps a body in the outer frame: `u32 length | u8 type | body`, where the length counts the
-/// type byte (docs/map/territory/wire-cursor.md).
+// `u32 length | u8 type | body`, where the length counts the type byte.
 pub(crate) fn frame(packet_type: u8, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len() + 5);
     out.extend_from_slice(&((body.len() as u32) + 1).to_be_bytes());

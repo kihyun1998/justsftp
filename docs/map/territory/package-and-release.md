@@ -4,8 +4,8 @@
 
 What ships in the crate: `Cargo.toml` and its dependency fence, the README and the crate-level docs
 that docs.rs renders, the public re-exports, the licence files, the pinned toolchain, and the logo
-those surfaces show. How a version goes out is [release](release.md); this file keeps its older path
-because code comments cite it.
+those surfaces show. How a version goes out is [release](release.md); this file keeps its older path,
+which the other notes link to.
 
 ## Governing decisions
 
@@ -29,7 +29,11 @@ call when it moved out of PenTerm (PenTerm ADR-0089, *Amendment — the crate is
     through this crate's types; a consumer that must keep server prose off its screen holds that
     with its own check, not with this absence. PenTerm's is `classify` (`ssh/sftp.rs`, PenTerm
     `2aec7cd40`, 2026-11-06).
-- **`tokio`'s `io-util` is the test seam**: `tokio::io::duplex` lives behind it
+- **Each `tokio` feature under `[dependencies]` is used by the library itself**: `io-util` for
+  `AsyncReadExt`, `AsyncWriteExt` and `split`, `sync` for the channels that pair a reply to its request, `time` for
+  the two clocks, `rt` to spawn the reader and writer tasks. Without `io-util` there,
+  `cargo check --lib --locked` fails (2026-12-28).
+- **`io-util` is also the test seam**: `tokio::io::duplex` lives behind it
   ([verification](verification.md)).
 - **Every public item is documented**: `#![warn(missing_docs)]` in `lib.rs`, and CI's
   `-D warnings` turns a missing doc into a failure.
@@ -38,7 +42,8 @@ call when it moved out of PenTerm (PenTerm ADR-0089, *Amendment — the crate is
 - **Published docs carry no repository pointers.** The crate root's `//!` and every public item's
   `///` are rendered on docs.rs, where `docs/map/...` points nowhere. A public item
   gets no `//` line that only points at its note: the note's `## Code` names the symbol. Private
-  modules' `//!` headers and private items' `///` are not published.
+  modules, private items and tests carry no doc comment (`CLAUDE.md` § Comments): a private function's
+  contract is in the note whose `## Code` names it.
 - **`include` decides what the `.crate` holds**: `src`, `tests`, the README, the changelog, the two
   licences and `Cargo.toml`. `tests/` ships; `docs/` and `logo/` do not.
 - **The logo is referenced by absolute `raw.githubusercontent.com/.../main/logo/...` URLs and is not

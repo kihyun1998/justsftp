@@ -1,22 +1,18 @@
-//! List a directory holding a non-UTF-8 filename, get the bytes back, and open the file addressed
-//! by those bytes (docs/map/invariant/paths-are-bytes.md). The packets are written out by hand
-//! (docs/map/territory/verification.md).
-
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use justsftp::{Config, Error, FileType, OpenFlags, Session};
 
-/// `한글.txt` as EUC-KR — not valid UTF-8.
+// `한글.txt` as EUC-KR — not valid UTF-8.
 const KOREAN_NAME: &[u8] = &[0xC7, 0xD1, 0xB1, 0xDB, 0x2E, 0x74, 0x78, 0x74];
 
-/// `SSH_FXP_VERSION`, version 3, no extensions.
+// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x05, // length = 5 (covers the type byte)
     0x02, // SSH_FXP_VERSION
     0x00, 0x00, 0x00, 0x03, // version 3
 ];
 
-/// `SSH_FXP_HANDLE` for request id 1. The handle is not valid UTF-8 and contains a NUL.
+// `SSH_FXP_HANDLE` for request id 1.
 const DIR_HANDLE_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x0D, // length = 13
     0x66, // 102, SSH_FXP_HANDLE
@@ -25,9 +21,7 @@ const DIR_HANDLE_REPLY: &[u8] = &[
     0x00, 0xFF, 0x80, 0x01, // handle bytes
 ];
 
-/// `SSH_FXP_NAME` for request id 2. **Two entries**; the first carries an
-/// `SSH_FILEXFER_ATTR_EXTENDED` tail, so entry two is reachable only if the tail is consumed.
-/// `filename` and `longname` differ in every entry.
+// `SSH_FXP_NAME` for request id 2.
 const NAME_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x66, // length = 102
     0x68, // 104, SSH_FXP_NAME
@@ -54,7 +48,7 @@ const NAME_REPLY: &[u8] = &[
     0x00, 0x00, 0x41, 0xED, // mode 0o040755 — S_IFDIR plus rwxr-xr-x
 ];
 
-/// `SSH_FXP_STATUS` / `SSH_FX_EOF` for request id 3 — how a directory walk ends.
+// `SSH_FXP_STATUS` / `SSH_FX_EOF` for request id 3 — how a directory walk ends.
 const EOF_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x11, // length = 17
     0x65, // 101, SSH_FXP_STATUS
@@ -64,7 +58,7 @@ const EOF_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, // language tag, empty
 ];
 
-/// `SSH_FXP_STATUS` / `SSH_FX_OK` for request id 4 — the CLOSE.
+// `SSH_FXP_STATUS` / `SSH_FX_OK` for request id 4 — the CLOSE.
 const CLOSE_OK_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x11, 0x65, //
     0x00, 0x00, 0x00, 0x04, // request id 4
@@ -73,7 +67,7 @@ const CLOSE_OK_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x00, //
 ];
 
-/// `SSH_FXP_HANDLE` for request id 5 — the answer to opening the file by its returned bytes.
+// `SSH_FXP_HANDLE` for request id 5 — the answer to opening the file by its returned bytes.
 const FILE_HANDLE_REPLY: &[u8] = &[
     0x00, 0x00, 0x00, 0x0C, // length = 12
     0x66, // SSH_FXP_HANDLE
@@ -82,7 +76,6 @@ const FILE_HANDLE_REPLY: &[u8] = &[
     0xAA, 0x00, 0xBB, // handle bytes, again not text
 ];
 
-/// Reads one framed packet **without using the crate under test**.
 async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await.expect("length prefix");
@@ -92,7 +85,6 @@ async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
     (buf[0], buf[1..].to_vec())
 }
 
-/// Every fixture's declared length matches the array.
 #[test]
 fn the_fixtures_are_internally_consistent() {
     for (name, f) in [
@@ -203,8 +195,6 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
     assert_eq!(&seen[2].1[4..12], &[0, 0, 0, 4, 0x00, 0xFF, 0x80, 0x01]);
 }
 
-/// Flip one byte of the fixture's filename and only that byte of the result moves — paired with the
-/// byte-exact assertion above, the result is read from the fixture.
 #[tokio::test]
 async fn corrupting_one_byte_of_the_fixture_changes_exactly_that_byte() {
     let mut corrupted = NAME_REPLY.to_vec();

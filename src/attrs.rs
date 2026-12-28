@@ -1,19 +1,16 @@
-//! File attributes: [`FileAttributes`] as the server sent them, [`AttrsUpdate`] as a change to ask
-//! for, with no conversion between the two (docs/map/territory/file-attributes.md).
-
 use crate::error::Result;
 use crate::wire::{Reader, Writer};
 
-/// `SSH_FILEXFER_ATTR_*`, draft-ietf-secsh-filexfer-02 § 5.
+// `SSH_FILEXFER_ATTR_*`, draft-ietf-secsh-filexfer-02 § 5.
 pub(crate) const ATTR_SIZE: u32 = 0x0000_0001;
 pub(crate) const ATTR_UIDGID: u32 = 0x0000_0002;
 pub(crate) const ATTR_PERMISSIONS: u32 = 0x0000_0004;
 pub(crate) const ATTR_ACMODTIME: u32 = 0x0000_0008;
 pub(crate) const ATTR_EXTENDED: u32 = 0x8000_0000;
 
-/// POSIX file-type mask.
+// POSIX file-type mask.
 const S_IFMT: u32 = 0o170_000;
-/// Permission bits, including setuid / setgid / sticky.
+// Permission bits, including setuid / setgid / sticky.
 const S_IPERM: u32 = 0o7777;
 
 /// What kind of thing a directory entry is, read from the type field of the POSIX mode word.

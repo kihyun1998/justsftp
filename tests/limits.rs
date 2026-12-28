@@ -1,8 +1,3 @@
-//! Asking the server for its limits — `limits@openssh.com` (docs/map/territory/transfer-lengths.md).
-//!
-//! The fake server here advertises the extension in `SSH_FXP_VERSION` and answers the request with
-//! whatever four numbers a test gives it. Everything is observed from outside: what the public API
-//! reports, and what the server actually received.
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +7,7 @@ use justsftp::{Config, Session};
 
 const LIMITS: &[u8] = b"limits@openssh.com";
 
-/// The four `uint64` fields of the reply, in wire order (OpenSSH `PROTOCOL` § 4.8).
+// The four `uint64` fields of the reply, in wire order (OpenSSH `PROTOCOL` § 4.8).
 #[derive(Clone, Copy)]
 struct Limits {
     packet: u64,
@@ -21,15 +16,11 @@ struct Limits {
     handles: u64,
 }
 
-/// How the fake server answers the `limits@` request.
 #[derive(Clone)]
 enum Answer {
     Reply(Limits),
-    /// `SSH_FXP_STATUS` with `OP_UNSUPPORTED`.
     Status,
-    /// An `EXTENDED_REPLY` whose body stops part-way through the second field.
     Truncated,
-    /// Never answers.
     Silent,
 }
 
@@ -84,11 +75,8 @@ fn request_id(body: &[u8]) -> u32 {
     u32::from_be_bytes([body[0], body[1], body[2], body[3]])
 }
 
-/// Every packet the server received after `INIT`, as `(type, body)`.
 type Seen = Arc<Mutex<Vec<(u8, Vec<u8>)>>>;
 
-/// Answers `limits@` as told, `OPEN` with a 4-byte handle, `WRITE`/`CLOSE` with `OK`, and `READ`
-/// with `EOF`. Keeps serving so a caller's `CLOSE` never hangs the test.
 fn spawn_server(mut side: tokio::io::DuplexStream, advertise: bool, answer: Answer) -> Seen {
     let seen: Seen = Arc::default();
     let out = Arc::clone(&seen);
@@ -157,9 +145,9 @@ fn limits(packet: u64, read: u64, write: u64) -> Answer {
     })
 }
 
-/// The chunk a default session hands out for a 4-byte handle: 262,144 − 25 − 4.
+// 262,144 − 25 (write header) − 4 (this server's handle)
 const DEFAULT_CHUNK: usize = 262_115;
-/// The read length a default session hands out: 262,144 − 9.
+// 262,144 − 9 (read header)
 const DEFAULT_READ: u32 = 262_135;
 
 #[tokio::test]
@@ -172,7 +160,6 @@ async fn a_smaller_write_length_lowers_the_chunk() {
     assert_eq!(chunk, 40_000);
 }
 
-/// Data lengths of every `SSH_FXP_WRITE` the server received.
 fn write_lens(seen: &Seen) -> Vec<usize> {
     seen.lock()
         .unwrap()
@@ -362,7 +349,6 @@ async fn the_tighter_of_the_packet_and_write_lengths_wins() {
     assert_eq!(chunk, 49_971);
 }
 
-/// A server that advertises the extension and then hangs up has a dead link, not missing limits.
 #[tokio::test]
 async fn a_link_that_dies_during_the_query_fails_the_open() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);

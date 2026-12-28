@@ -86,6 +86,8 @@ asks for the end of a file).
   that lets an async source drive an async sink.
 - **`close` reports; `OpenHandle` guarantees.** Each open type holds an `OpenHandle`, whose `Drop` queues
   one `CLOSE` unless one was queued already ([every handle is closed](../invariant/every-handle-is-closed.md)).
+  `OpenHandle::close` sends it on its first poll and then waits, so one dropped while waiting has sent it and
+  one never polled leaves it to `Drop`.
   Against OpenSSH 9.6, 2026-11-06, dropping an open file was refused at drop 10,237 before that (limit
   stated 10,235), and not in 12,000 after it.
 - **`write_file` creates and truncates.** Opening without `TRUNCATE` leaves the tail of a longer
@@ -101,7 +103,8 @@ asks for the end of a file).
   current end, so a resume that is wrong about the offset would still land bytes somewhere and report
   success. Writing at an explicit offset means a wrong offset writes to the wrong place *visibly*.
   The caller owes the invariant this cannot check — the bytes already at the destination are a
-  correct prefix of the source — and nothing on the wire can confirm it.
+  correct prefix of the source — and nothing on the wire can confirm it. `write_file_behind_from` opens
+  the same way, and counts everything before `offset` as acknowledged from the start.
 - **`read_file_from` starts partway in**, for resume: `SSH_FXP_READ` carries the offset, so this only
   decides where the first read points. An offset past the end is not an error here: the server answers
   the first read with `EOF`, which reads as an empty file, and whether that is sensible is the caller's
@@ -136,6 +139,11 @@ asks for the end of a file).
 - **`next` sends only when called.** Calling again after a failure or `Ok(None)` asks again from
   `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
   unless the caller wants one. A stop therefore sends no further `READ`.
+- **A `READ` that cannot be sent does not cost the bytes already on their way.** `ReadAhead::fill` reports a
+  failed send only with nothing outstanding; with something outstanding it leaves the send for a later
+  `next`, so what was asked before is still handed over. Where the rest of a short reply cannot be sent
+  (`ask_for_the_rest` answers `false`), `next` still hands over the chunk and gives up what is queued, which
+  starts past the gap, so the following call asks again from `offset`.
 - **At the end, what is still due is kept until a later `next` reads on**, at `EOF` and at the expected end
   alike, so a `close` takes each reply on its own clock (`closing_after_eof_gives_each_reply_its_own_budget`,
   `closing_at_the_expected_end_gives_each_reply_its_own_budget`). Given up at `EOF`, as it was before, it was
@@ -237,8 +245,9 @@ asks for the end of a file).
   (`write`, `written`, `close`), `Feed`, `Upload`, `Session::write_file`,
   `Session::overwrite_file`, `Session::write_file_from`, `Session::write_file_watched`,
   `Session::write`
-- `src/pipeline.rs` — `ReadAhead` (`next`, `expect_end`, `offset`, `close`), `WriteBehind` (`write`, `flush`,
-  `acknowledged`, `offset`, `max_chunk`, `close`, `close_with`), `Closed`, `Session::read_file_ahead`,
+- `src/pipeline.rs` — `ReadAhead` (`next`, `expect_end`, `offset`, `close`, `fill`, `ask_for_the_rest`),
+  `WriteBehind` (`write`, `flush`, `acknowledged`, `offset`, `max_chunk`, `close`, `close_with`, `settle_finished`,
+  `settle_oldest`, `settle`), `Closed`, `Session::read_file_ahead`,
   `Session::read_file_ahead_from`, `Session::read_file_ahead_watched`, `Session::write_file_behind`,
   `Session::write_file_behind_from`
 - `tests/download.rs`, `tests/upload.rs`, `tests/pipelined.rs`, `tests/dropping.rs`

@@ -1,6 +1,3 @@
-//! Walking a directory with someone watching — `list_dir_watched` and `list_dir`
-//! (docs/map/territory/listing.md). The replies are built by helpers, since what is graded is the
-//! walk's control flow (docs/map/territory/verification.md).
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -8,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use justsftp::{Config, Session, Walk};
 
-/// `SSH_FXP_VERSION`, version 3, no extensions.
+// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
 
 async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
@@ -36,7 +33,7 @@ fn string(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `SSH_FXP_HANDLE` carrying a four-byte handle.
+// `SSH_FXP_HANDLE` carrying a four-byte handle.
 fn handle_reply(id: u32) -> Vec<u8> {
     let mut body = vec![102u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -44,7 +41,7 @@ fn handle_reply(id: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// `SSH_FXP_NAME` carrying `count` entries, named `<prefix><n>`, with no attribute flags set.
+// `SSH_FXP_NAME`.
 fn name_reply(id: u32, prefix: &str, count: u32) -> Vec<u8> {
     let mut body = vec![104u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -59,7 +56,7 @@ fn name_reply(id: u32, prefix: &str, count: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// `SSH_FXP_STATUS`. Code 1 is `EOF`, which is how a directory walk ends; 0 is `OK`.
+// `SSH_FXP_STATUS`. Code 1 is `EOF`, which is how a directory walk ends; 0 is `OK`.
 fn status_reply(id: u32, code: u32) -> Vec<u8> {
     let mut body = vec![101u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -69,15 +66,12 @@ fn status_reply(id: u32, code: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// What the fake server observed, so a test can assert on the far side as well as the near one.
 #[derive(Default)]
 struct Observed {
     readdirs: AtomicUsize,
     closed: AtomicBool,
 }
 
-/// A server that answers `OPENDIR`, then `batches` full `READDIR` replies of `per_batch` entries
-/// named `b<batch>-f<n>`, then `EOF` — and answers `CLOSE` whenever it arrives, after `EOF` too.
 fn spawn_server(
     mut side: tokio::io::DuplexStream,
     batches: usize,

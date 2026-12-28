@@ -146,7 +146,8 @@ recoverable by a later change.
   adds is a send order the caller controls, since a request sends on its first poll. It stays private
   to the crate; `ReadAhead` and `WriteBehind` hold what it returns, a `Sent`, and wait through
   `reply_to`, which `request` also uses (maintainer's decision, [file transfer](file-transfer.md)).
-  `OpenHandle`'s `Drop` drops its `Sent` at once, so that `CLOSE`'s reply is one nobody waits for.
+  `OpenHandle`'s `Drop` and `Outbox::release` drop their `Sent` at once, so that `CLOSE`'s reply is one
+  nobody waits for.
 - **Each clock counts queueing when each request waits for itself.** The write clock starts when
   `request` runs and the reply clock when its bytes are out, so with others queued ahead, both include
   theirs. Calculated at chunk 261,120, not measured: at depth 64 through concurrent `Session::write`, an
@@ -177,11 +178,13 @@ recoverable by a later change.
   relay queue or loss, other servers, a transfer's throughput with a second channel open. PenTerm's walk
   and transfer share `end.session` (`explorer_transfer/commands.rs`, PenTerm `2aec7cd40`, 2026-11-06);
   whether they overlap was not confirmed.
-- **`reply_to` can be dropped and called again.** It takes `written` out only once that is finished, so
-  a retry never polls a finished receiver; that is what makes `ReadAhead::next` and
-  `WriteBehind::flush` cancel-safe. A retry starts its clock again, so a caller cancelling on a shorter
-  tick never sees `Timeout`, as with `ReadFile::next`. `Sent::try_reply` reads the same state without
-  waiting.
+- **`reply_to` can be dropped and called again.** It waits for the bytes to reach the stream
+  (`Config::write_timeout`, else `WriteTimeout`), then for the reply (`Config::request_timeout`, else
+  `Timeout`), and each clock starts when the call begins that wait, not when the request was queued.
+  It takes `written` out only once that is finished, so a retry never polls a finished receiver; that is
+  what makes `ReadAhead::next` and `WriteBehind::flush` cancel-safe. A retry starts its clock again, so a
+  caller cancelling on a shorter tick never sees `Timeout`, as with `ReadFile::next`. `Sent::try_reply`
+  reads the same state without waiting.
 
 ## Code
 

@@ -1,6 +1,3 @@
-//! The session: its lifetime, request/response pairing, and the timeouts
-//! (docs/map/territory/session-lifetime.md, docs/map/territory/request-pairing.md).
-
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,18 +14,12 @@ use crate::protocol::{
 };
 use crate::wire::Reader;
 
-/// Read-packet overhead: type(1) + id(4) + data length(4).
+// type(1) + id(4) + data length(4)
 const READ_OVERHEAD: u32 = 9;
 
-/// Write-packet overhead: length prefix(4) + type(1) + id(4) + handle length prefix(4) +
-/// offset(8) + data length prefix(4), without the handle's own bytes
-/// (`Session::max_write_len` adds those).
-///
-/// Counting the length prefix here and not in `READ_OVERHEAD` is deliberate
-/// (docs/map/territory/transfer-lengths.md).
+// length prefix(4) + type(1) + id(4) + handle length prefix(4) + offset(8) + data length prefix(4)
 pub(crate) const WRITE_OVERHEAD: usize = 25;
 
-/// The smallest read or write length a server's limits can lower a transfer to.
 const SMALLEST_TRANSFER_LEN: u64 = 64;
 
 /// Timeouts and packet ceilings for a [`Session`].
@@ -65,32 +56,23 @@ impl Default for Config {
     }
 }
 
-/// A caller waiting for a reply.
 struct Waiter {
     reply: oneshot::Sender<Result<Response>>,
-    /// Whether the request is an `OPEN` or `OPENDIR`.
     opens: bool,
 }
 
-/// The requests still owed a reply, by id.
 #[derive(Default)]
 struct Waiters {
-    /// Who is waiting for each reply.
     waiting: HashMap<u32, Waiter>,
-    /// `OPEN`s and `OPENDIR`s on the wire whose caller has gone, until their reply arrives.
     abandoned: HashSet<u32>,
 }
 
-/// The waiters, behind a synchronous mutex so a `Drop` can take it
-/// (docs/map/territory/request-pairing.md).
 type Pending = Arc<Mutex<Waiters>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Removes a request's slot if the caller goes away before the reply lands
-/// (docs/map/territory/request-pairing.md).
 struct Slot {
     pending: Pending,
     id: u32,
@@ -102,24 +84,18 @@ impl Drop for Slot {
     }
 }
 
-/// One packet handed to the writer task, with a channel reporting when it reached the stream.
 struct Outbound {
     bytes: Vec<u8>,
     written: oneshot::Sender<std::result::Result<(), Arc<Error>>>,
 }
 
-/// A request handed to the writer task, and what it still owes: `written` until its bytes reach the
-/// stream, then `reply`. Dropping it reclaims its slot in the pending map.
 pub(crate) struct Sent {
     slot: Slot,
-    /// Set on an `OPEN` or `OPENDIR`: where to queue the `CLOSE` if the handle reaches nobody.
     opening: Option<Outbox>,
     written: Option<oneshot::Receiver<std::result::Result<(), Arc<Error>>>>,
     reply: oneshot::Receiver<Result<Response>>,
 }
 
-/// An open nobody will read is remembered until its reply arrives, or closed if the reply is
-/// already here (docs/map/invariant/every-handle-is-closed.md).
 impl Drop for Sent {
     fn drop(&mut self) {
         let Some(outbox) = &self.opening else {
@@ -141,7 +117,6 @@ impl Drop for Sent {
 }
 
 impl Sent {
-    /// The outcome if it is already known, without waiting.
     pub(crate) fn try_reply(&mut self) -> Option<Result<Response>> {
         use oneshot::error::TryRecvError;
 
@@ -161,21 +136,16 @@ impl Sent {
     }
 }
 
-/// What queueing a request takes. The reader and each open's `Sent` hold a clone, to queue a
-/// `CLOSE`; the weak sender leaves the writer's queue to end when the `Session` lets go of it.
 #[derive(Clone)]
 struct Outbox {
     pending: Pending,
     outbound: mpsc::WeakUnboundedSender<Outbound>,
-    /// Set by the reader when it stops; `send` checks it first.
     reader_done: Arc<AtomicBool>,
     next_id: Arc<AtomicU32>,
     max_outbound_packet: usize,
 }
 
 impl Outbox {
-    /// Registers a waiter and hands the encoded packet to the writer task, **without awaiting the
-    /// write** (docs/map/territory/request-pairing.md).
     fn send(&self, outbound: &mpsc::UnboundedSender<Outbound>, req: Request) -> Result<Sent> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -229,8 +199,6 @@ impl Outbox {
         })
     }
 
-    /// Queues a `CLOSE` for a handle nobody received. Its reply is one nobody waits for. Once the
-    /// `Session` has let go of the queue or the reader has ended, nothing is sent.
     fn release(&self, handle: Handle) {
         if let Some(outbound) = self.outbound.upgrade() {
             let _ = self.send(&outbound, Request::Close { handle });
@@ -245,7 +213,6 @@ pub struct Session {
     outbound: Option<mpsc::UnboundedSender<Outbound>>,
     config: Config,
     server: ServerVersion,
-    /// `None` when the server did not advertise `limits@openssh.com` or did not answer it usably.
     limits: Option<ServerLimits>,
     reader: Option<JoinHandle<()>>,
     writer: Option<JoinHandle<()>>,
@@ -293,8 +260,6 @@ impl Session {
         Ok(session)
     }
 
-    /// Asks `limits@openssh.com` once, and only of a server that advertised it. A status, a short
-    /// body or a reply timeout leaves `None`; a link that is gone fails the open.
     async fn query_limits(&self) -> Result<Option<ServerLimits>> {
         if !self.server.advertises(LIMITS_EXTENSION) {
             return Ok(None);
@@ -348,8 +313,6 @@ impl Session {
         self.limits.as_ref()
     }
 
-    /// The server's own bound on an `SSH_FXP_WRITE`'s data for a handle this long, if it stated
-    /// one. Never below [`SMALLEST_TRANSFER_LEN`].
     pub(crate) fn server_write_len(&self, handle_len: usize) -> Option<usize> {
         let limits = self.limits.as_ref()?;
         let overhead = (WRITE_OVERHEAD + handle_len) as u64;
@@ -368,8 +331,6 @@ impl Session {
         lock(&self.outbox.pending).waiting.len()
     }
 
-    /// This session's settings — read by `Session::max_write_len`, which has to know the outbound
-    /// ceiling but lives in another module.
     pub(crate) fn config(&self) -> &Config {
         &self.config
     }
@@ -395,17 +356,11 @@ impl Session {
         Some(u32::try_from(v.max(SMALLEST_TRANSFER_LEN)).unwrap_or(u32::MAX))
     }
 
-    /// Registers a waiter and hands the encoded packet to the writer task, **without awaiting the
-    /// write** (docs/map/territory/request-pairing.md).
     pub(crate) fn enqueue(&self, req: Request) -> Result<Sent> {
         let outbound = self.outbound.as_ref().ok_or(Error::Eof)?;
         self.outbox.send(outbound, req)
     }
 
-    /// Waits for what `sent` still owes: first for its bytes to reach the stream
-    /// ([`Config::write_timeout`], else [`Error::WriteTimeout`]), then for its reply
-    /// ([`Config::request_timeout`], else [`Error::Timeout`]). Each clock starts when this call
-    /// starts waiting on it. Dropping this future leaves `sent` able to be waited on again.
     pub(crate) async fn reply_to(&self, sent: &mut Sent) -> Result<Response> {
         if let Some(written) = sent.written.as_mut() {
             let outcome = tokio::time::timeout(self.config.write_timeout, written).await;
@@ -478,8 +433,6 @@ impl Drop for Session {
     }
 }
 
-/// Owns the write half. Nothing can cancel a packet part-way through: the only thing that awaits
-/// here is this task, it is never aborted, and it ends when the channel closes.
 async fn write_loop<W: AsyncWrite + Unpin>(mut wr: W, mut rx: mpsc::UnboundedReceiver<Outbound>) {
     while let Some(job) = rx.recv().await {
         let result = match wr.write_all(&job.bytes).await {
@@ -502,7 +455,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut wr: W, mut rx: mpsc::UnboundedRec
     }
 }
 
-/// Reads one framed packet: `u32 length | u8 type | body`, where the length covers the type byte.
+// `u32 length | u8 type | body`, where the length covers the type byte.
 async fn read_packet<R: AsyncRead + Unpin>(rd: &mut R, max: usize) -> Result<(u8, Vec<u8>)> {
     let mut len_buf = [0u8; 4];
     rd.read_exact(&mut len_buf).await.map_err(eof_as_eof)?;
@@ -526,7 +479,7 @@ async fn read_packet<R: AsyncRead + Unpin>(rd: &mut R, max: usize) -> Result<(u8
     Ok((ty[0], body))
 }
 
-/// A limit field, with `0` read as "no limit stated".
+// `0` is "no limit stated" (OpenSSH `PROTOCOL` § 4.8).
 fn stated(v: u64) -> Option<u64> {
     (v != 0).then_some(v)
 }
@@ -539,7 +492,6 @@ fn eof_as_eof(e: std::io::Error) -> Error {
     }
 }
 
-/// The response loop. One packet at a time, each handed to whoever is waiting on its id.
 async fn read_loop<R: AsyncRead + Unpin>(mut rd: R, outbox: Outbox, max: usize) {
     let cause = loop {
         let (ty, body) = match read_packet(&mut rd, max).await {
@@ -599,8 +551,6 @@ mod tests {
         (outbox, tx, rx)
     }
 
-    /// The reader has taken the waiter out of the map and its receiver is already gone, the state
-    /// no single-threaded schedule can reach through the public API.
     #[tokio::test]
     async fn a_handle_whose_receiver_has_gone_is_closed() {
         let (outbox, _strong, mut queued) = outbox();
@@ -628,8 +578,6 @@ mod tests {
         assert_eq!(&job.bytes[9..], &[0, 0, 0, 1, 0xAB]);
     }
 
-    /// The same window on a request that opens nothing: its stray handle stays unclosed, while
-    /// an open's behind it is closed.
     #[tokio::test]
     async fn a_handle_for_a_non_open_whose_receiver_has_gone_is_not_closed() {
         let (outbox, _strong, mut queued) = outbox();
@@ -658,7 +606,6 @@ mod tests {
         assert!(queued.try_recv().is_err(), "only the open is closed");
     }
 
-    /// The reader sends while `Sent` drops: whichever way it lands, one side closes the handle.
     #[test]
     fn a_reply_racing_the_drop_is_closed_by_exactly_one_side() {
         use std::sync::mpsc as std_mpsc;
@@ -701,8 +648,7 @@ mod tests {
         reader.join().unwrap();
     }
 
-    /// A `CLOSE` refused before it was sent, here for its id, goes out when the file is let go of.
-    /// Mutation: set `closed` before the enqueue in `OpenHandle::send_close`.
+    // Mutation: set `closed` before the enqueue in `OpenHandle::send_close`.
     #[tokio::test]
     async fn a_close_that_could_not_be_queued_goes_out_on_drop() {
         let (near, mut far) = tokio::io::duplex(1024);
@@ -729,7 +675,6 @@ mod tests {
         assert_eq!((kind, &body[4..]), (packet::CLOSE, &[0, 0, 0, 1, 0xAB][..]));
     }
 
-    /// An abandoned id still has a reply on its way, so it cannot be given to a new request.
     #[test]
     fn an_abandoned_id_is_not_reused() {
         let (outbox, strong, _queued) = outbox();

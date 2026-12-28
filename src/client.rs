@@ -1,6 +1,3 @@
-//! The verbs: listing, transfer and basic metadata (docs/map/territory/listing.md,
-//! docs/map/territory/file-transfer.md, docs/map/territory/path-verbs.md).
-
 use crate::attrs::{AttrsUpdate, FileAttributes};
 use crate::error::{Error, Result, StatusCode};
 use crate::protocol::{packet, DirEntry, Handle, OpenFlags, Request, Response};
@@ -34,9 +31,6 @@ pub struct Download {
     pub stopped: bool,
 }
 
-/// A server handle this crate opened and has not yet closed. Dropped before an
-/// `SSH_FXP_CLOSE` has been queued, it queues one and leaves the reply to be discarded
-/// (docs/map/invariant/every-handle-is-closed.md).
 pub(crate) struct OpenHandle<'a> {
     session: &'a Session,
     handle: Handle,
@@ -68,7 +62,6 @@ impl<'a> OpenHandle<'a> {
         Ok(sent)
     }
 
-    /// Sends `SSH_FXP_CLOSE` on its first poll and waits for the reply.
     pub(crate) async fn close(mut self) -> Result<()> {
         let sent = self.send_close();
         self.session.status_of(sent).await
@@ -471,8 +464,6 @@ impl Session {
         self.expect_ok(req).await
     }
 
-    /// The largest `SSH_FXP_WRITE` data for this handle: what fits the outbound packet, lowered to
-    /// the server's stated write bound.
     pub(crate) fn max_write_len(&self, handle: &Handle) -> usize {
         let handle_len = handle.as_bytes().len();
         let ours = self
@@ -485,8 +476,6 @@ impl Session {
         }
     }
 
-    /// A write request, or [`Error::TooLong`] above the server's stated write bound. The outbound
-    /// ceiling is checked in `enqueue`.
     pub(crate) fn write_request(
         &self,
         handle: &Handle,
@@ -648,7 +637,6 @@ pub(crate) fn fset_stat_request(handle: &Handle, attrs: AttrsUpdate) -> Option<R
     })
 }
 
-/// `Ok` for a `STATUS` of `OK`, and the failure otherwise: `EOF` answers a read or a walk, not this.
 pub(crate) fn status_ok(got: Result<Response>) -> Result<()> {
     match got {
         Ok(Response::Status(s)) if s.code == StatusCode::Ok => Ok(()),
@@ -657,8 +645,6 @@ pub(crate) fn status_ok(got: Result<Response>) -> Result<()> {
     }
 }
 
-/// Turns "the reply was not the kind this verb needed" into an error; a `STATUS` becomes
-/// [`Error::Status`] (docs/map/territory/errors.md).
 pub(crate) fn unexpected(expected: &'static str, got: Result<Response>) -> Error {
     match got {
         Ok(Response::Status(s)) => Error::Status(s),

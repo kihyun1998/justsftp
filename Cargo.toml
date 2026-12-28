@@ -11,10 +11,7 @@ keywords = ["sftp", "ssh", "filetransfer", "async", "tokio"]
 categories = ["network-programming", "filesystem", "asynchronous"]
 include = ["/src/**", "/tests/**", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/Cargo.toml"]
 
-# tokio only: no SSH dependency, no encoding crate, no serde (docs/map/territory/package-and-release.md).
 [dependencies]
-# The AsyncRead/AsyncWrite traits, the channels that pair a reply to its request, and `io-util`'s
-# `duplex`, the tests' transport.
 tokio = { version = "1.22", features = ["io-util", "sync", "time", "rt"] }
 
 [dev-dependencies]

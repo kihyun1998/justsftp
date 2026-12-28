@@ -1,4 +1,3 @@
-# Build / format / lint / test gate. The toolchain comes from rust-toolchain.toml.
 name: test
 
 on:
@@ -21,7 +20,6 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
-      # Doc links must resolve on the public page; neither clippy nor cargo test checks that.
       - name: Docs
         run: cargo doc --no-deps --locked
         env:

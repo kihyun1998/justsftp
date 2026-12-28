@@ -1,5 +1,3 @@
-//! Letting go of an open file or walk without finishing: each path sends one `CLOSE`, and the session
-//! goes on (docs/map/invariant/every-handle-is-closed.md).
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
@@ -7,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use justsftp::{AttrsUpdate, Config, Error, Feed, OpenFlags, Session, Walk};
 
-/// `SSH_FXP_VERSION`, version 3, no extensions.
+// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
 
 const OPEN: u8 = 3;
@@ -19,10 +17,9 @@ const OPENDIR: u8 = 11;
 const READDIR: u8 = 12;
 const STAT: u8 = 17;
 
-/// A `HANDLE` reply's body, and a `CLOSE` request's: the string `[0xAB]`.
+// A `HANDLE` reply's body, and a `CLOSE` request's: the string `[0xAB]`.
 const HANDLE_BODY: &[u8] = &[0, 0, 0, 1, 0xAB];
 
-/// How long a client here waits before letting go, shorter than `Far::settle`'s.
 const LET_GO: Duration = Duration::from_millis(10);
 
 fn depth(n: usize) -> NonZeroUsize {
@@ -36,7 +33,6 @@ fn chunk() -> NonZeroU32 {
 struct Far(DuplexStream);
 
 impl Far {
-    /// One packet: its type, its id and the rest of its body.
     async fn packet(&mut self) -> (u8, u32, Vec<u8>) {
         let mut len = [0u8; 4];
         self.0.read_exact(&mut len).await.expect("length prefix");
@@ -51,7 +47,6 @@ impl Far {
         (kind, id)
     }
 
-    /// Replies to `id` with the 1-byte handle `HANDLE_BODY` carries.
     async fn answer_handle(&mut self, id: u32) {
         let mut out = vec![0, 0, 0, 10, 102];
         out.extend_from_slice(&id.to_be_bytes());
@@ -59,7 +54,6 @@ impl Far {
         self.0.write_all(&out).await.unwrap();
     }
 
-    /// Replies to `id` with a `STATUS` of the given code.
     async fn answer_status(&mut self, id: u32, code: u8) {
         let mut out = vec![0, 0, 0, 17, 101];
         out.extend_from_slice(&id.to_be_bytes());
@@ -67,15 +61,12 @@ impl Far {
         self.0.write_all(&out).await.unwrap();
     }
 
-    /// Answers an `OPEN` or `OPENDIR` with a 1-byte handle.
     async fn open(&mut self, kind: u8) {
         let (got, id) = self.frame().await;
         assert_eq!(got, kind);
         self.answer_handle(id).await;
     }
 
-    /// Takes packets until nothing arrives for a second of virtual time, answering each `CLOSE`, and
-    /// returns their kinds and bodies in order.
     async fn settle_packets(&mut self) -> Vec<(u8, Vec<u8>)> {
         let mut packets = Vec::new();
         while let Ok((kind, id, body)) =
@@ -89,15 +80,11 @@ impl Far {
         packets
     }
 
-    /// Takes frames until nothing arrives for a second of virtual time, answering each `CLOSE`, and
-    /// returns their kinds in order.
     async fn settle(&mut self) -> Vec<u8> {
         let packets = self.settle_packets().await;
         packets.into_iter().map(|(kind, _)| kind).collect()
     }
 
-    /// Answers one `STAT`, showing the session still pairs replies after what came before it, and
-    /// returns its id.
     async fn answer_stat(&mut self) -> u32 {
         let (kind, id) = self.frame().await;
         assert_eq!(kind, STAT);
@@ -128,7 +115,6 @@ fn closes(kinds: &[u8]) -> usize {
     kinds.iter().filter(|k| **k == CLOSE).count()
 }
 
-/// The session still answers, and nothing is left registered.
 async fn still_works(session: &Session, far: &mut Far) {
     let (stat, _) = tokio::join!(session.stat(b"/still"), far.answer_stat());
     stat.expect("the session goes on");
@@ -232,7 +218,6 @@ async fn a_dropped_directory_walk_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// Exactly one `CLOSE` reaches the server, carrying the handle the reply brought.
 async fn the_handle_is_closed_once(far: &mut Far) {
     let packets = far.settle_packets().await;
     assert_eq!(packets, [(CLOSE, HANDLE_BODY.to_vec())]);
@@ -299,7 +284,6 @@ async fn an_opendir_whose_write_timed_out_closes_the_handle_of_its_late_reply() 
     the_handle_is_closed_once(&mut far).await;
 }
 
-/// The packet outlives the 8-byte pipe's write budget, and the server still gets it whole.
 #[tokio::test(start_paused = true)]
 async fn an_open_whose_write_timed_out_closes_the_handle_of_its_late_reply() {
     let config = Config {
@@ -313,7 +297,6 @@ async fn an_open_whose_write_timed_out_closes_the_handle_of_its_late_reply() {
     the_handle_is_closed_once(&mut far).await;
 }
 
-/// The reader has handed the reply over, and the caller goes away without reading it.
 #[tokio::test(start_paused = true)]
 async fn a_handle_delivered_but_never_read_is_closed() {
     let (session, mut far) = connect().await;
@@ -328,7 +311,6 @@ async fn a_handle_delivered_but_never_read_is_closed() {
     still_works(&session, &mut far).await;
 }
 
-/// A second reply to an abandoned open finds nothing left to close.
 #[tokio::test(start_paused = true)]
 async fn an_abandoned_open_is_closed_once_when_answered_twice() {
     let (session, mut far) = connect().await;
@@ -352,7 +334,6 @@ async fn an_abandoned_open_the_server_refused_sends_no_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A repeat of a reply already handed to its caller must not close the handle in the caller's hands.
 #[tokio::test(start_paused = true)]
 async fn a_repeated_handle_for_a_completed_open_sends_no_close() {
     let (session, mut far) = connect().await;
@@ -376,7 +357,6 @@ async fn a_handle_nobody_asked_for_sends_no_close() {
     still_works(&session, &mut far).await;
 }
 
-/// Only an open is remembered: a `HANDLE` answering anything else closes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_handle_answering_a_dropped_stat_sends_no_close() {
     let (session, mut far) = connect().await;
@@ -390,7 +370,6 @@ async fn a_handle_answering_a_dropped_stat_sends_no_close() {
     still_works(&session, &mut far).await;
 }
 
-/// An open refused before it was sent is not waiting for any reply.
 #[tokio::test(start_paused = true)]
 async fn an_open_refused_for_length_is_not_remembered() {
     let (session, mut far) = connect().await;
@@ -404,7 +383,6 @@ async fn an_open_refused_for_length_is_not_remembered() {
     still_works(&session, &mut far).await;
 }
 
-/// The reader's way of queueing a `CLOSE` does not hold the writer's queue open.
 #[tokio::test(start_paused = true)]
 async fn closing_the_session_does_not_wait_for_the_write_budget() {
     let (session, mut far) = connect().await;
@@ -422,7 +400,6 @@ async fn closing_the_session_does_not_wait_for_the_write_budget() {
     );
 }
 
-/// An open answered and closed normally sends one `CLOSE`, with nothing left to close it again.
 #[tokio::test(start_paused = true)]
 async fn a_file_opened_and_closed_normally_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -433,7 +410,6 @@ async fn a_file_opened_and_closed_normally_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `close` that sent its `CLOSE` and was then dropped does not send a second one.
 #[tokio::test(start_paused = true)]
 async fn a_close_dropped_after_sending_sends_no_second_close() {
     let (session, mut far) = connect().await;
@@ -444,7 +420,6 @@ async fn a_close_dropped_after_sending_sends_no_second_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `close` never polled has done nothing, so dropping it is dropping the value.
 #[tokio::test(start_paused = true)]
 async fn a_close_never_polled_still_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -454,7 +429,6 @@ async fn a_close_never_polled_still_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `ReadAhead::close` dropped while it waits for what is due sends `CLOSE` exactly once.
 #[tokio::test(start_paused = true)]
 async fn a_read_ahead_close_dropped_while_waiting_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -469,7 +443,6 @@ async fn a_read_ahead_close_dropped_while_waiting_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `WriteBehind::close` dropped while it waits for writes still gets `CLOSE` out.
 #[tokio::test(start_paused = true)]
 async fn a_write_behind_close_dropped_while_waiting_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -481,7 +454,6 @@ async fn a_write_behind_close_dropped_while_waiting_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `close_with` dropped while it waits has already sent everything, and sends nothing more.
 #[tokio::test(start_paused = true)]
 async fn a_close_with_dropped_while_waiting_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -495,7 +467,6 @@ async fn a_close_with_dropped_while_waiting_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `close_with` never polled has sent no update, and dropping it is dropping the value.
 #[tokio::test(start_paused = true)]
 async fn a_close_with_never_polled_sends_one_close_and_no_update() {
     let (session, mut far) = connect().await;
@@ -507,7 +478,6 @@ async fn a_close_with_never_polled_sends_one_close_and_no_update() {
     still_works(&session, &mut far).await;
 }
 
-/// Letting go after the stream has gone is quiet: nothing to send and nothing to panic about.
 #[tokio::test(start_paused = true)]
 async fn dropping_after_the_stream_ended_is_quiet() {
     let (session, mut far) = connect().await;
@@ -519,7 +489,6 @@ async fn dropping_after_the_stream_ended_is_quiet() {
     assert_eq!(session.in_flight(), 0);
 }
 
-/// A drop needs no runtime: it only queues a packet.
 #[tokio::test(start_paused = true)]
 async fn a_drop_on_a_thread_with_no_runtime_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -532,7 +501,6 @@ async fn a_drop_on_a_thread_with_no_runtime_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A callback that panics lets go of the file on the way out.
 #[tokio::test(start_paused = true)]
 async fn a_panicking_callback_still_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -556,7 +524,6 @@ async fn a_panicking_callback_still_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// The session dropped straight after the file: the writer still finishes its queue, `CLOSE` included.
 #[tokio::test(start_paused = true)]
 async fn a_close_goes_out_when_the_session_is_dropped_next() {
     let (session, mut far) = connect().await;

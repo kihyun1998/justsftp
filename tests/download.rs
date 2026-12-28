@@ -1,5 +1,3 @@
-//! Reading a whole file with someone watching — `read_file_watched` — and pulling it with
-//! `ReadFile` (docs/map/territory/file-transfer.md).
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use justsftp::{Config, Session, Walk};
 
-/// `SSH_FXP_VERSION`, version 3, no extensions.
+// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
 
 async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
@@ -35,7 +33,7 @@ fn string(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `SSH_FXP_HANDLE` carrying a four-byte handle.
+// `SSH_FXP_HANDLE` carrying a four-byte handle.
 fn handle_reply(id: u32) -> Vec<u8> {
     let mut body = vec![102u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -43,7 +41,7 @@ fn handle_reply(id: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// `SSH_FXP_DATA` carrying `bytes`.
+// `SSH_FXP_DATA` carrying `bytes`.
 fn data_reply(id: u32, bytes: &[u8]) -> Vec<u8> {
     let mut body = vec![103u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -51,7 +49,7 @@ fn data_reply(id: u32, bytes: &[u8]) -> Vec<u8> {
     framed(body)
 }
 
-/// `SSH_FXP_STATUS`. Code 1 is `EOF`, which is how a read ends; 0 is `OK`.
+// `SSH_FXP_STATUS`. Code 1 is `EOF`, which is how a read ends; 0 is `OK`.
 fn status_reply(id: u32, code: u32) -> Vec<u8> {
     let mut body = vec![101u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -61,7 +59,7 @@ fn status_reply(id: u32, code: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// A `SSH_FXP_READ` body: id(4) · handle(4+n) · offset(8) · len(4).
+// A `SSH_FXP_READ` body: id(4) · handle(4+n) · offset(8) · len(4).
 fn read_args(body: &[u8]) -> (u64, u32) {
     let handle_len = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as usize;
     let rest = &body[8 + handle_len..];
@@ -72,10 +70,8 @@ fn read_args(body: &[u8]) -> (u64, u32) {
     (offset, len)
 }
 
-/// What the fake server observed, so a test can assert on the far side as well as the near one.
 #[derive(Default)]
 struct Observed {
-    /// `(offset, len)` of every `READ` that arrived, in order.
     reads: Mutex<Vec<(u64, u32)>>,
     closed: AtomicBool,
 }
@@ -86,14 +82,10 @@ impl Observed {
     }
 }
 
-/// The byte at file offset `n`, position-dependent so a misplaced chunk shows.
 fn byte_at(n: u64) -> u8 {
     (n % 251) as u8
 }
 
-/// A server that answers `OPEN`, then hands out `script[i]` bytes for the *i*-th `READ` **starting
-/// at whatever offset was asked for**, then `EOF` — and answers `CLOSE` whenever it arrives, after
-/// `EOF` too. A script entry smaller than the length requested is a short read.
 fn spawn_server(mut side: tokio::io::DuplexStream, script: Vec<usize>) -> Arc<Observed> {
     let seen = Arc::new(Observed::default());
     let out = Arc::clone(&seen);
@@ -148,7 +140,6 @@ async fn connect(script: Vec<usize>) -> (Session, Arc<Observed>) {
     (session, seen)
 }
 
-/// The file the script above describes, assembled locally for comparison.
 fn expected(total: u64) -> Vec<u8> {
     (0..total).map(byte_at).collect()
 }
@@ -169,7 +160,6 @@ async fn a_caller_can_pull_the_file_one_chunk_at_a_time() {
     assert_eq!(session.in_flight(), 0);
 }
 
-/// `Ok(None)` is the end; a short `Ok(Some(..))` is not.
 #[tokio::test]
 async fn a_short_pull_is_not_the_end_of_the_file() {
     let (session, _seen) = connect(vec![4, 8, 8]).await;
@@ -184,7 +174,6 @@ async fn a_short_pull_is_not_the_end_of_the_file() {
     assert_eq!(total, 20, "a short chunk is not the end");
 }
 
-/// The offset is the reader's to track, and it advances by what arrived.
 #[tokio::test]
 async fn the_pulled_offsets_advance_by_what_arrived() {
     let (session, seen) = connect(vec![4, 8, 8]).await;
@@ -218,7 +207,6 @@ async fn a_whole_file_arrives_in_order_and_the_totals_are_cumulative() {
     assert!(!download.stopped);
 }
 
-/// A short read is not the end of the file; only `Ok(None)` is.
 #[tokio::test]
 async fn a_short_read_is_not_the_end_of_the_file() {
     let (session, _seen) = connect(vec![4, 8, 8]).await;
@@ -236,7 +224,6 @@ async fn a_short_read_is_not_the_end_of_the_file() {
     assert_eq!(file, expected(20));
 }
 
-/// Asserted on the far side: each `READ` asks from where the last one's data ended.
 #[tokio::test]
 async fn the_offset_advances_by_what_arrived_not_by_what_was_asked() {
     let (session, seen) = connect(vec![4, 8, 8]).await;
@@ -250,7 +237,6 @@ async fn the_offset_advances_by_what_arrived_not_by_what_was_asked() {
     assert_eq!(offsets, vec![0, 4, 12, 20]);
 }
 
-/// The chunk length on the wire is the one the caller passed, not `max_read_len()`.
 #[tokio::test]
 async fn the_requested_length_is_the_callers() {
     let (session, seen) = connect(vec![3, 3]).await;
@@ -307,7 +293,6 @@ async fn stopping_stops_asking() {
     assert_eq!(seen.reads().len(), 2, "asked twice, then stopped");
 }
 
-/// The handle is closed on a stop.
 #[tokio::test]
 async fn the_handle_is_closed_on_a_stop() {
     let (session, seen) = connect(vec![8; 100]).await;
@@ -333,7 +318,6 @@ async fn the_handle_is_closed_at_the_end_of_the_file() {
     assert_eq!(session.in_flight(), 0);
 }
 
-/// An empty file is `OPEN` then one `READ` answering `EOF`; the callback is never invoked.
 #[tokio::test]
 async fn an_empty_file_reads_no_chunks_and_still_closes() {
     let (session, seen) = connect(vec![]).await;

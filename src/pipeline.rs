@@ -1,6 +1,3 @@
-//! Keeping several requests outstanding on one file: [`ReadAhead`] and [`WriteBehind`]
-//! (docs/map/territory/file-transfer.md).
-
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
 
@@ -10,7 +7,6 @@ use crate::error::{Error, Result, StatusCode};
 use crate::protocol::{Handle, OpenFlags, Request, Response};
 use crate::session::{Sent, Session};
 
-/// One outstanding `SSH_FXP_READ`.
 struct PendingRead {
     offset: u64,
     len: u32,
@@ -155,8 +151,6 @@ impl ReadAhead<'_> {
         session.status_of(closing).await
     }
 
-    /// Sends requests until `depth` are outstanding. A send that fails with others still outstanding
-    /// is left for a later call, so what they carry is still delivered.
     fn fill(&mut self) -> Result<()> {
         let mut at = self
             .queue
@@ -173,7 +167,6 @@ impl ReadAhead<'_> {
         Ok(())
     }
 
-    /// Puts the remainder of a short reply at the front. `false` if it could not be sent.
     fn ask_for_the_rest(&mut self, offset: u64, len: u32) -> bool {
         match self.send(offset, len) {
             Ok(pending) => {
@@ -263,7 +256,6 @@ impl Session {
     }
 }
 
-/// One outstanding `SSH_FXP_WRITE`.
 struct PendingWrite {
     len: u64,
     sent: Sent,
@@ -408,7 +400,6 @@ impl WriteBehind<'_> {
         }
     }
 
-    /// Takes the outcomes already known, oldest first, without waiting.
     fn settle_finished(&mut self) -> Result<()> {
         while let Some(front) = self.queue.front_mut() {
             let Some(answer) = front.sent.try_reply() else {
@@ -419,7 +410,6 @@ impl WriteBehind<'_> {
         Ok(())
     }
 
-    /// Waits for the oldest write. Dropping this future leaves it queued.
     async fn settle_oldest(&mut self) -> Result<()> {
         let Some(front) = self.queue.front_mut() else {
             return Ok(());
@@ -428,7 +418,6 @@ impl WriteBehind<'_> {
         self.settle(answer)
     }
 
-    /// Records the oldest write's outcome. A failure gives up every reply still due.
     fn settle(&mut self, answer: Result<Response>) -> Result<()> {
         let Some(front) = self.queue.pop_front() else {
             return Ok(());

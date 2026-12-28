@@ -1,5 +1,3 @@
-//! Errors, and the SFTP status code as it comes off the wire.
-
 use std::fmt;
 
 /// The result of every fallible call in this crate.
@@ -197,8 +195,6 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
-    /// The same failure again, for a value that keeps reporting it. An [`Error::Io`] keeps its kind
-    /// and text.
     pub(crate) fn repeated(&self) -> Self {
         match self {
             Self::Truncated { needed, had } => Self::Truncated {

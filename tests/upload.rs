@@ -1,6 +1,3 @@
-//! Writing a whole file with someone watching — `write_file_watched` — and pushing it with
-//! `WriteFile`, and how much fits in one write (docs/map/territory/file-transfer.md,
-//! docs/map/territory/transfer-lengths.md).
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use justsftp::{Config, Feed, Session};
 
-/// `SSH_FXP_VERSION`, version 3, no extensions.
+// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
 
 async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
@@ -43,7 +40,7 @@ fn handle_reply(id: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// `SSH_FXP_STATUS`. 0 is `OK`, which is the whole of a successful write's answer.
+// `SSH_FXP_STATUS`. 0 is `OK`, which is the whole of a successful write's answer.
 fn status_reply(id: u32, code: u32) -> Vec<u8> {
     let mut body = vec![101u8];
     body.extend_from_slice(&id.to_be_bytes());
@@ -53,7 +50,7 @@ fn status_reply(id: u32, code: u32) -> Vec<u8> {
     framed(body)
 }
 
-/// A `SSH_FXP_WRITE` body: id(4) · handle(4+n) · offset(8) · data(4+n).
+// A `SSH_FXP_WRITE` body: id(4) · handle(4+n) · offset(8) · data(4+n).
 fn write_args(body: &[u8]) -> (u64, Vec<u8>) {
     let handle_len = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as usize;
     let rest = &body[8 + handle_len..];
@@ -64,10 +61,8 @@ fn write_args(body: &[u8]) -> (u64, Vec<u8>) {
     (offset, rest[12..12 + n].to_vec())
 }
 
-/// What the fake server observed.
 #[derive(Default)]
 struct Observed {
-    /// `(offset, bytes)` of every `WRITE`, in order.
     writes: Mutex<Vec<(u64, Vec<u8>)>>,
     opened_flags: Mutex<Option<u32>>,
     closed: AtomicBool,
@@ -77,13 +72,11 @@ impl Observed {
     fn writes(&self) -> Vec<(u64, Vec<u8>)> {
         self.writes.lock().expect("observed writes").clone()
     }
-    /// Everything written, in the order the server received it.
     fn assembled(&self) -> Vec<u8> {
         self.writes().into_iter().flat_map(|(_, b)| b).collect()
     }
 }
 
-/// A server that answers `OPEN`, acknowledges every `WRITE`, and answers `CLOSE`, after a stop too.
 fn spawn_server(mut side: tokio::io::DuplexStream) -> Arc<Observed> {
     let seen = Arc::new(Observed::default());
     let out = Arc::clone(&seen);
@@ -133,7 +126,6 @@ async fn connect() -> (Session, Arc<Observed>) {
     (session, seen)
 }
 
-/// Hands out `chunks` in order, then `Done`.
 fn feeder(chunks: Vec<Vec<u8>>) -> impl FnMut(u32) -> Feed {
     let mut it = chunks.into_iter();
     move |_| match it.next() {
@@ -162,7 +154,6 @@ async fn a_caller_can_push_chunks_one_at_a_time() {
     assert_eq!(session.in_flight(), 0);
 }
 
-/// A caller with nothing to send still opens, writes nothing, and closes.
 #[tokio::test]
 async fn an_empty_file_writes_nothing_and_still_closes() {
     let (session, seen) = connect().await;
@@ -208,7 +199,6 @@ async fn the_bytes_arrive_in_order_at_advancing_offsets() {
     assert_eq!(totals, vec![6, 5]);
 }
 
-/// The file is opened with `WRITE | CREATE | TRUNCATE`.
 #[tokio::test]
 async fn the_destination_is_created_and_truncated() {
     let (session, seen) = connect().await;
@@ -224,7 +214,6 @@ async fn the_destination_is_created_and_truncated() {
     assert_eq!(flags & 0x0000_0010, 0x0000_0010, "TRUNCATE");
 }
 
-/// `Stop` is not `Done`: the result says it stopped, and counts what the server already took.
 #[tokio::test]
 async fn stopping_says_so_and_keeps_what_the_server_already_took() {
     let (session, seen) = connect().await;
@@ -247,7 +236,6 @@ async fn stopping_says_so_and_keeps_what_the_server_already_took() {
     assert!(seen.closed.load(Ordering::SeqCst));
 }
 
-/// The handle is closed at the end.
 #[tokio::test]
 async fn the_handle_is_closed_at_the_end() {
     let (session, seen) = connect().await;
@@ -261,7 +249,6 @@ async fn the_handle_is_closed_at_the_end() {
     assert_eq!(session.in_flight(), 0);
 }
 
-/// `next` is asked for the `chunk_len` the caller passed.
 #[tokio::test]
 async fn the_caller_is_asked_for_the_length_that_fits() {
     let (session, _seen) = connect().await;
@@ -283,7 +270,6 @@ async fn the_caller_is_asked_for_the_length_that_fits() {
     assert!(asked.iter().all(|a| *a == 1234), "got {asked:?}");
 }
 
-/// A chunk of exactly `max_chunk()` bytes is accepted.
 #[tokio::test]
 async fn a_chunk_at_the_advertised_ceiling_is_accepted() {
     let (session, seen) = connect().await;
@@ -302,7 +288,6 @@ async fn a_chunk_at_the_advertised_ceiling_is_accepted() {
     );
 }
 
-/// One byte more is refused.
 #[tokio::test]
 async fn one_byte_past_the_ceiling_is_refused() {
     let (session, _seen) = connect().await;
@@ -318,8 +303,6 @@ async fn one_byte_past_the_ceiling_is_refused() {
     w.close().await.expect("close after a refusal");
 }
 
-/// `max_chunk()` is the outbound ceiling less the write header and this file's handle, checked
-/// against the encoder's arithmetic.
 #[tokio::test]
 async fn the_ceiling_leaves_room_for_this_file_s_handle() {
     let (session, _seen) = connect().await;

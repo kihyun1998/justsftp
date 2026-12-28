@@ -1,5 +1,3 @@
-//! Packet types, requests and responses of SFTP version 3 (docs/map/territory/packets.md).
-
 use crate::attrs::{AttrsUpdate, FileAttributes};
 use crate::error::{Error, Result, Status, StatusCode};
 use crate::wire::{frame, Reader, Writer};
@@ -36,7 +34,7 @@ pub(crate) mod packet {
     pub const EXTENDED_REPLY: u8 = 201;
 }
 
-/// The extension that reports a server's size limits (OpenSSH `PROTOCOL` § 4.8).
+// OpenSSH `PROTOCOL` § 4.8.
 pub(crate) const LIMITS_EXTENSION: &[u8] = b"limits@openssh.com";
 
 /// `SSH_FXF_*` open flags, draft § 6.3.
@@ -248,7 +246,6 @@ impl Request {
         }
     }
 
-    /// The complete framed packet, request id included.
     pub(crate) fn encode(&self, id: u32) -> Vec<u8> {
         let mut w = Writer::new();
         w.u32(id);
@@ -328,8 +325,6 @@ pub enum Response {
 }
 
 impl Response {
-    /// The wire type byte this variant came from — a number, not a label
-    /// (docs/map/territory/packets.md).
     pub(crate) fn packet_type(&self) -> u8 {
         match self {
             Self::Status(_) => packet::STATUS,
@@ -341,8 +336,6 @@ impl Response {
         }
     }
 
-    /// Decodes one response body. The request id has already been read off by the caller, because
-    /// the caller needs it to find who is waiting before it knows whether the body will decode.
     pub(crate) fn decode(packet_type: u8, r: &mut Reader<'_>) -> Result<Self> {
         match packet_type {
             packet::STATUS => Ok(Self::Status(Status {
@@ -376,7 +369,7 @@ impl Response {
     }
 }
 
-/// `SSH_FXP_INIT`. No request id — the handshake is the one exchange that has none.
+// `SSH_FXP_INIT`. No request id — the handshake is the one exchange that has none.
 pub(crate) fn encode_init(version: u32) -> Vec<u8> {
     let mut w = Writer::new();
     w.u32(version);
@@ -424,8 +417,7 @@ pub(crate) fn decode_limits(body: &[u8]) -> Result<ServerLimits> {
     })
 }
 
-/// `SSH_FXP_VERSION`'s body: the version, then extension pairs running to the end of the packet
-/// with no count (draft § 4), each half kept as bytes.
+// The version, then extension pairs running to the end of the packet with no count (draft § 4).
 pub(crate) fn decode_version(r: &mut Reader<'_>) -> Result<ServerVersion> {
     let version = r.u32()?;
     let mut extensions = Vec::new();

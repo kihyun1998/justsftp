@@ -66,6 +66,9 @@ drive a real `Session` against a fake server over an in-memory pipe, and the CI 
     write before the drop was scheduled, so a mutation that abandons the write mid-packet came back
     green; at 2,000 bytes it reddens. `biased` polls the request first, so the drop lands after the
     enqueue and before the write completes.
+  - the clocks that run from the front of a queue: replies, or packets taken off the wire, come 2 s apart
+    against a 3 s budget. Each fits a budget of its own, and the last comes after one counted from when it
+    was sent has run out.
 - **A half-close needs two independent pipes, not one duplex split in two.** `tokio::io::split`
   hands back halves that share one `DuplexStream` behind a lock, so dropping one signals nothing to
   the peer — the stream closes only when both are gone. Measured: the half-close test failed with
@@ -90,6 +93,8 @@ drive a real `Session` against a fake server over an in-memory pipe, and the CI 
   pins the value; mutating the ceiling by one in either direction reddens it and nothing else.
 - **`tests/dropping.rs` counts `CLOSE`s, in both directions**, for each type dropped, each watched future
   dropped, and `close` dropped before and after it sends: none is the leak, two is the new way to be wrong.
+  The client lets go after 10 ms (`LET_GO`), inside the second without a packet that `Far::settle` takes as
+  the end, so what the drop sends is still counted.
   They were checked against a real server from outside this repository: dropping open files past its
   handle limit, on the code before and after ([file transfer](file-transfer.md)), and dropping opens
   ([every handle is closed](../invariant/every-handle-is-closed.md)).
@@ -106,15 +111,17 @@ drive a real `Session` against a fake server over an in-memory pipe, and the CI 
   `tests/pipelined.rs` hold replies back and reorder them.
 - **`tests/pipelined.rs` is scripted line by line**, in `tokio::join!` with the client, on paused time:
   the test decides when each reply lands, and `Far::silent` shows nothing more was sent without a real
-  wait. A script that waits forever for a frame fails by hanging, the convention `concurrency.rs` has.
+  wait. `Far::at_once` fails unless the next request came without waiting for an answer. Every `OPEN` is
+  answered with a 1-byte handle, so the offset sits at one fixed place in each `READ` and `WRITE` body. A
+  script that waits forever for a frame fails by hanging, the convention `concurrency.rs` has.
   Each test was seen red under a mutation of the code it holds; the list is in the commit that added
   the file, not in comments.
 - **Each test file has its own `read_frame` and reply builders.** There is no shared test module, so a
   framing change is made once per file; for `round_trip.rs` the separation is the point, above.
 - **CI** runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`,
   `cargo test --locked` and `cargo doc --no-deps --locked` with `RUSTDOCFLAGS=-D warnings` (links must
-  resolve on the public page), on the toolchain `rust-toolchain.toml` pins, for every pull request and
-  push to `main`.
+  resolve on the public page, and neither clippy nor `cargo test` checks that), on the toolchain
+  `rust-toolchain.toml` pins, for every pull request and push to `main`.
 
 ## Code
 

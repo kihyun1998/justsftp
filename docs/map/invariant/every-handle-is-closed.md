@@ -38,6 +38,8 @@ another territory.
   the reply is discarded (maintainer, 2026-11-06,
   [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862); R55). A debug assertion
   used to stand in its place, which panicked when a caller's future was dropped and leaked in release.
+  Nothing in that `Drop` may panic: while another panic unwinds, a second one aborts the process and takes
+  every other test's result with it (`a_panic_holding_a_read_file_is_not_a_second_panic`).
   What this gives up: forgetting `close` is no longer loud, and a failure of that `CLOSE` goes unseen.
 - **A stop is answered only when a batch or chunk lands**, so it waits up to one round trip. Once
   answered, only `CLOSE` goes out, and its reply is waited for; on `ReadAhead` the replies already due are

@@ -1,6 +1,3 @@
-//! Request pairing and the session's clocks under concurrency, cancellation and a peer going away
-//! (docs/map/territory/request-pairing.md, docs/map/territory/verification.md).
-
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,14 +15,13 @@ async fn read_frame<R: AsyncReadExt + Unpin>(r: &mut R) -> (u8, Vec<u8>) {
 
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
 
-/// Pulls the request id and the path out of a one-path request, without using the crate's encoder.
 fn id_and_path(body: &[u8]) -> (u32, Vec<u8>) {
     let id = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
     let n = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as usize;
     (id, body[8..8 + n].to_vec())
 }
 
-/// `SSH_FXP_ATTRS` carrying only a size.
+// `SSH_FXP_ATTRS` carrying only a size.
 fn attrs_reply(id: u32, size: u64) -> Vec<u8> {
     let mut v = vec![0x00, 0x00, 0x00, 0x11, 0x69];
     v.extend_from_slice(&id.to_be_bytes());
@@ -34,7 +30,6 @@ fn attrs_reply(id: u32, size: u64) -> Vec<u8> {
     v
 }
 
-/// Two requests in flight, answered out of order: each caller gets its own reply.
 #[tokio::test]
 async fn two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_its_own_reply() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -73,9 +68,6 @@ async fn two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_i
     server.await.unwrap();
 }
 
-/// Upstream #95: the reply clock starts after the bytes are written. An 8-byte pipe, a server that
-/// waits 5 virtual seconds before draining, a 3-second budget: a clock started at enqueue fails with
-/// `Timeout`, one started after the write succeeds.
 #[tokio::test(start_paused = true)]
 async fn the_timeout_measures_the_wait_for_a_reply_and_not_the_wait_to_send() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -128,11 +120,8 @@ async fn a_server_that_never_answers_produces_a_timeout_rather_than_hanging() {
     server.abort();
 }
 
-/// A server that accepts the subsystem and never sends `SSH_FXP_VERSION` fails the open with
-/// `Timeout`.
-///
-/// Mutation: remove the `timeout` wrapper around the handshake in `Session::open`. This test then
-/// hangs rather than failing, which the harness reports.
+// Mutation: remove the `timeout` wrapper around the handshake in `Session::open`. This test then
+// hangs rather than failing, which the harness reports.
 #[tokio::test(start_paused = true)]
 async fn a_handshake_the_server_never_completes_times_out_rather_than_hanging() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -152,10 +141,8 @@ async fn a_handshake_the_server_never_completes_times_out_rather_than_hanging() 
     server.abort();
 }
 
-/// An outbound packet over the ceiling is refused before it is sent.
-///
-/// Mutation: replace the guard in `Outbox::send` with `if false`. The packet is sent, the silent server
-/// never answers, and this reddens as `Timeout` — quickly, since the budget here is short.
+// Mutation: replace the guard in `Outbox::send` with `if false`. The packet is sent, the silent server
+// never answers, and this reddens as `Timeout` — quickly, since the budget here is short.
 #[tokio::test]
 async fn a_request_larger_than_the_outbound_ceiling_is_refused_before_it_is_sent() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -182,11 +169,8 @@ async fn a_request_larger_than_the_outbound_ceiling_is_refused_before_it_is_sent
     server.abort();
 }
 
-/// A request dropped mid-write leaves no half packet on the wire: the server then reads two whole,
-/// correctly framed packets, the abandoned one included.
-///
-/// Mutation: move the write back inline under a lock in `request()`. The second `read_frame` on the
-/// server then never completes, and this hangs.
+// Mutation: move the write back inline under a lock in `request()`. The second `read_frame` on the
+// server then never completes, and this hangs.
 #[tokio::test]
 async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -232,11 +216,8 @@ async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
     assert_eq!(p2, b"/second");
 }
 
-/// A server that stops reading fails the write with `WriteTimeout` rather than parking every
-/// request forever.
-///
-/// Mutation: replace the `timeout(write_timeout, written_rx)` in `Session::request` with a bare
-/// `written_rx.await`. This test then hangs instead of failing.
+// Mutation: replace the `timeout(write_timeout, written_rx)` in `Session::request` with a bare
+// `written_rx.await`. This test then hangs instead of failing.
 #[tokio::test(start_paused = true)]
 async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -260,11 +241,8 @@ async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever
     server.abort();
 }
 
-/// A write failure reaches the request queued behind it as a real cause, not `Eof`. It cannot tell
-/// the shared cause from a synthesised one (docs/map/territory/verification.md).
-///
-/// Mutation: delete the `rx.close()` drain in `write_loop`. The second request's `written` sender is
-/// then dropped instead of answered, so it reports `Eof` and this reddens.
+// Mutation: delete the `rx.close()` drain in `write_loop`. The second request's `written` sender is
+// then dropped instead of answered, so it reports `Eof` and this reddens.
 #[tokio::test]
 async fn a_write_failure_reaches_the_requests_queued_behind_it() {
     let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
@@ -306,9 +284,7 @@ async fn a_write_failure_reaches_the_requests_queued_behind_it() {
     server.abort();
 }
 
-/// A cancelled request reclaims its slot in the pending map.
-///
-/// Mutation: empty the body of `impl Drop for Slot`. The final assertion goes from 0 to 3.
+// Mutation: empty the body of `impl Drop for Slot`. The final assertion goes from 0 to 3.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_request_reclaims_its_slot_in_the_pending_map() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -352,10 +328,8 @@ async fn a_cancelled_request_reclaims_its_slot_in_the_pending_map() {
     server.abort();
 }
 
-/// `close()` sends what is already queued rather than discarding it.
-///
-/// Mutation: abort the writer before dropping the sender in `close()`. The server's second
-/// `read_frame` then never completes and this hangs.
+// Mutation: abort the writer before dropping the sender in `close()`. The server's second
+// `read_frame` then never completes and this hangs.
 #[tokio::test]
 async fn close_drains_the_queue_rather_than_discarding_it() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -417,10 +391,7 @@ async fn a_reply_carrying_an_id_nobody_is_waiting_on_does_not_kill_the_session()
     server.await.unwrap();
 }
 
-/// An oversized header arriving through `read_loop` is refused, and the reason — `TooLong` —
-/// reaches every waiting caller.
-///
-/// Mutation: raise the limit `read_loop` is given to `usize::MAX`.
+// Mutation: raise the limit `read_loop` is given to `usize::MAX`.
 #[tokio::test]
 async fn an_oversized_packet_on_the_reader_path_is_refused_and_the_reason_reaches_the_caller() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -484,11 +455,8 @@ async fn a_stream_that_ends_fails_the_waiting_requests_instead_of_leaving_them_t
     }
 }
 
-/// After a half-close, a new request fails at once with `Eof` instead of waiting out the reply
-/// budget.
-///
-/// Mutation: delete the `reader_done` check at the top of `Outbox::send`. This test then takes
-/// the full budget and fails with `Timeout` instead of `Eof`.
+// Mutation: delete the `reader_done` check at the top of `Outbox::send`. This test then takes
+// the full budget and fails with `Timeout` instead of `Eof`.
 #[tokio::test(start_paused = true)]
 async fn a_request_issued_after_the_reader_died_fails_at_once_rather_than_waiting_out_the_budget() {
     // Two independent pipes: halves from `tokio::io::split` share one stream, so dropping one signals
