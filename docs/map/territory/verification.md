@@ -113,7 +113,7 @@ drive a real `Session` against a fake server over an in-memory pipe, and the CI 
   the test decides when each reply lands, and `Far::silent` shows nothing more was sent without a real
   wait. `Far::at_once` fails unless the next request came without waiting for an answer. Every `OPEN` is
   answered with a 1-byte handle, so the offset sits at one fixed place in each `READ` and `WRITE` body. A
-  script that waits forever for a frame fails by hanging, the convention `concurrency.rs` has.
+  script that waits forever for a frame fails by hanging.
   Each test was seen red under a mutation of the code it holds; the list is in the commit that added
   the file, not in comments.
 - **Each test file has its own `read_frame` and reply builders.** There is no shared test module, so a
