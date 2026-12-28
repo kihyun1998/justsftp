@@ -1588,6 +1588,203 @@ async fn finishing_gives_each_reply_its_own_budget() {
     closed.result.unwrap();
 }
 
+fn quick() -> Config {
+    Config {
+        request_timeout: Duration::from_secs(3),
+        write_timeout: Duration::from_secs(5),
+        ..Config::default()
+    }
+}
+
+async fn timed<T>(what: impl std::future::Future<Output = T>) -> (T, Duration) {
+    let from = tokio::time::Instant::now();
+    let got = what.await;
+    (got, from.elapsed())
+}
+
+fn about(took: Duration, secs: u64) -> bool {
+    (Duration::from_secs(secs)..Duration::from_secs(secs + 1)).contains(&took)
+}
+
+async fn finish_one_write(session: &Session) -> (justsftp::Closed, Duration) {
+    let mut w = session.write_file_behind(b"/f", depth(1)).await.unwrap();
+    w.write(SOME).await.unwrap();
+    timed(w.close_with(times())).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_on_a_silent_server_waits_for_one_budget() {
+    let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+    let client = finish_one_write(&session);
+    let server = async {
+        far.open().await;
+        far.at_once(WRITE).await;
+        far.at_once(FSETSTAT).await;
+        far.at_once(CLOSE).await;
+    };
+    let ((closed, took), ()) = tokio::join!(client, server);
+    assert!(about(took, 3), "closing took {took:?}");
+    assert_eq!(closed.acknowledged, 0);
+    assert!(matches!(closed.result, Err(Error::Timeout)), "{closed:?}");
+    assert!(
+        matches!(closed.attributes, Some(Err(Error::Timeout))),
+        "{closed:?}"
+    );
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_on_a_silent_server_waits_for_one_budget() {
+    let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(2)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        w.write(SOME).await.unwrap();
+        timed(w.close()).await
+    };
+    let server = async {
+        far.open().await;
+        let a = far.at_once(WRITE).await;
+        far.at_once(WRITE).await;
+        far.at_once(CLOSE).await;
+        far.status(a.id, FX_OK).await;
+    };
+    let ((closed, took), ()) = tokio::join!(client, server);
+    assert!(about(took, 3), "closing took {took:?}");
+    assert_eq!(closed.acknowledged, 100);
+    assert!(matches!(closed.result, Err(Error::Timeout)), "{closed:?}");
+    assert!(closed.attributes.is_none(), "{closed:?}");
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_on_a_stream_that_takes_no_bytes_waits_for_one_budget() {
+    let (session, mut far) = connect_with(quick(), 8).await;
+
+    let client = finish_one_write(&session);
+    let ((closed, took), ()) = tokio::join!(client, far.open());
+    assert!(about(took, 5), "closing took {took:?}");
+    assert_eq!(closed.acknowledged, 0);
+    assert!(
+        matches!(closed.result, Err(Error::WriteTimeout)),
+        "{closed:?}"
+    );
+    assert!(
+        matches!(closed.attributes, Some(Err(Error::WriteTimeout))),
+        "{closed:?}"
+    );
+    far.at_once(WRITE).await;
+    far.at_once(FSETSTAT).await;
+    far.at_once(CLOSE).await;
+    far.silent().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_after_a_reported_timeout_does_not_wait_again() {
+    let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(1)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        let flushed = w.flush().await;
+        assert!(matches!(flushed, Err(Error::Timeout)), "{flushed:?}");
+        timed(w.close_with(times())).await
+    };
+    let server = async {
+        far.open().await;
+        far.at_once(WRITE).await;
+        far.frame_of(CLOSE).await;
+        far.silent().await;
+    };
+    let ((closed, took), ()) = tokio::join!(client, server);
+    assert_eq!(took, Duration::ZERO);
+    assert!(matches!(closed.result, Err(Error::Timeout)), "{closed:?}");
+    assert!(closed.attributes.is_none(), "{closed:?}");
+    assert_eq!(session.in_flight(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_answered_ahead_of_a_silent_write_is_still_reported() {
+    for code in [FX_OK, FX_PERMISSION_DENIED] {
+        let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+        let client = finish_one_write(&session);
+        let server = async {
+            far.open().await;
+            far.at_once(WRITE).await;
+            let t = far.at_once(FSETSTAT).await;
+            far.at_once(CLOSE).await;
+            far.status(t.id, code).await;
+        };
+        let ((closed, took), ()) = tokio::join!(client, server);
+        assert!(about(took, 3), "closing took {took:?}");
+        assert!(matches!(closed.result, Err(Error::Timeout)), "{closed:?}");
+        let attributes = closed.attributes.as_ref().expect("an update was sent");
+        if code == FX_OK {
+            assert!(attributes.is_ok(), "{closed:?}");
+        } else {
+            assert!(
+                refused_with(attributes, StatusCode::PermissionDenied),
+                "{closed:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_update_alone_leaves_the_close_its_own_budget() {
+    for close_after in [0, 5] {
+        let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+        let client = finish_one_write(&session);
+        let server = async {
+            far.open().await;
+            let a = far.at_once(WRITE).await;
+            far.at_once(FSETSTAT).await;
+            let c = far.at_once(CLOSE).await;
+            far.status(a.id, FX_OK).await;
+            tokio::time::sleep(Duration::from_secs(close_after)).await;
+            far.status(c.id, FX_OK).await;
+        };
+        let ((closed, took), ()) = tokio::join!(client, server);
+        assert!(about(took, close_after.max(3)), "closing took {took:?}");
+        assert_eq!(closed.acknowledged, 100);
+        assert!(
+            matches!(closed.attributes, Some(Err(Error::Timeout))),
+            "{closed:?}"
+        );
+        closed.result.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_a_refused_write_the_replies_behind_it_are_still_waited_for() {
+    let (session, mut far) = connect_with(quick(), 256 * 1024).await;
+
+    let client = finish_one_write(&session);
+    let server = async {
+        far.open().await;
+        let a = far.at_once(WRITE).await;
+        let t = far.at_once(FSETSTAT).await;
+        let c = far.at_once(CLOSE).await;
+        for (id, code) in [(a.id, FX_FAILURE), (t.id, FX_OK), (c.id, FX_OK)] {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            far.status(id, code).await;
+        }
+    };
+    let ((closed, took), ()) = tokio::join!(client, server);
+    assert!(about(took, 6), "closing took {took:?}");
+    assert!(
+        refused_with(&closed.result, StatusCode::Failure),
+        "{closed:?}"
+    );
+    assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_short_reply_at_the_expected_end_ends_the_file() {
     let (session, mut far) = connect().await;

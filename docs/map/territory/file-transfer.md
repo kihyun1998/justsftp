@@ -14,9 +14,10 @@ No record in this repository. The maintainer's decisions and their reasons are o
 [#1](https://github.com/kihyun1998/justsftp/issues/1#issuecomment-6677251816) (pipelining) and
 [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862) (closing on drop,
 `Closed`), 2026-11-06, and are marked below. Those marked #5 were made on 2026-12-28 for
-[#5](https://github.com/kihyun1998/justsftp/issues/5) (finishing an upload in one wait), and those
+[#5](https://github.com/kihyun1998/justsftp/issues/5) (finishing an upload in one wait), those
 marked #8 on the same day for [#8](https://github.com/kihyun1998/justsftp/issues/8) (the round trip that
-asks for the end of a file).
+asks for the end of a file), and those marked #9 on the same day for
+[#9](https://github.com/kihyun1998/justsftp/issues/9) (closing on a server that has stopped answering).
 
 ## Design model
 
@@ -163,8 +164,12 @@ asks for the end of a file).
   theirs, so waiting on that reply alone charges all of them to one budget: a stop on a slow link came
   back `Timeout`, losing `Download::stopped` (`a_stop_on_a_slow_link_still_says_it_stopped`). A `READ`
   reply that does not come in time ends the wait for the rest
-  (`closing_on_silent_reads_waits_for_one_budget`), and `CLOSE`'s own reply is then waited for. It rests on
-  § 6.1, as `WriteBehind` does, below.
+  (`closing_on_silent_reads_waits_for_one_budget`), and `CLOSE`'s own reply is then waited for,
+  so closing on a silent server takes at most two budgets, at any depth. `WriteBehind` waits for nothing
+  more there, below, but its result is settled by then, and here `CLOSE`'s reply is the whole result
+  (maintainer, #9): with the wait cut, on a prototype, a server answering 1.5 s late against a 1 s budget
+  gave `Timeout` where it gives `Ok` now, which would lose `Download::stopped`. It rests on § 6.1, as
+  `WriteBehind` does, below.
 - **That order saves a round trip only at a stop with `READ`s still due.** After a failure `next` has given up
   what was due, so `close` waits for `CLOSE` alone; after `EOF` it takes what is due first, which a server
   answering in order sends ahead of `CLOSE`'s reply anyway: against the server and delay below, files of 0,
@@ -194,11 +199,11 @@ asks for the end of a file).
   could never advance.
 - **`WriteBehind` finishes in one wait** (maintainer, #5: both `close` and `close_with`, rather than
   `close_with` alone). `close_with` queues `FSETSTAT` and `CLOSE` behind the outstanding writes on its
-  first poll, with no await between them, then takes the replies in that order, each on its own clock.
-  `close` is `close_with` with an empty update. It rests on § 6.1: requests on one file have the results
-  they would have sent one at a time, so a refused write is still learned from its own reply, and times
-  set before `CLOSE` stay. OpenSSH's server handles one packet at a time (R60); its client sends the same
-  requests and waits for each (R62).
+  first poll, with no await between them, then takes the replies in that order, each on its own clock,
+  until a write times out, below. `close` is `close_with` with an empty update. It rests on § 6.1: requests
+  on one file have the results they would have sent one at a time, so a refused write is still learned
+  from its own reply, and times set before `CLOSE` stay. OpenSSH's server handles one packet at a time
+  (R60); its client sends the same requests and waits for each (R62).
 - **The update has an outcome of its own, `Closed::attributes`** (maintainer, #5), so a caller can treat
   refused times as harmless. It is `None` when nothing was asked for or the update was left out, and an
   `Err` when this client could not send it, since `None` beside an `Ok` result would hide that.
@@ -206,9 +211,33 @@ asks for the end of a file).
   carry the source's times. *Known* is a failure already reported, or one whose reply has landed with
   every reply before it. A write refused later cannot be caught, and the server then applies the update to
   the partial file; the public docs say so.
-- **After a write fails, the update's outcome can be a false `Timeout` or `WriteTimeout`.** The replies
-  still due are given up, above, so the update's clock also counts the writes ahead of it. `CLOSE`'s clock
-  did so before #5 too, where the write's failure comes first in `result` and hides it.
+- **After the server refuses a write, the update's outcome can be a false `Timeout` or `WriteTimeout`.** The
+  replies still due are given up, above, so the update's clock also counts the writes ahead of it. `CLOSE`'s
+  clock did so before #5 too, where the write's failure comes first in `result` and hides it.
+- **Once a write has failed with `Timeout` or `WriteTimeout`, `close_with` waits for nothing more**
+  (maintainer, #9), whether that was during the close or before it. `result` is settled by then, so what is
+  given up is the update's true outcome on a server that answers late; one more budget shared by both
+  replies was decided against for that reason. A sent update whose reply has already landed is reported
+  from it (`an_update_answered_ahead_of_a_silent_write_is_still_reported`); without one, `attributes`
+  repeats the write's error, since `None` would say the update was not sent. `ReadAhead::close` differs,
+  above.
+- **What that saves**, 2026-12-28, budgets of 3 s for a reply and 5 s for a write, before and after:
+
+  | Closing on a server that does not answer | Fake server, paused time | OpenSSH 9.6p1 |
+  |---|---|---|
+  | One write and an update | 9 s, 3 s | 9.0 s, 3.0 s |
+  | No update | 6 s, 3 s | 6.0 s, 3.0 s |
+  | After a `flush` that had timed out | 3 s, none | 3.0 s, none |
+  | A stream that takes no bytes, with an update | 15 s, 5 s | not measured |
+
+  OpenSSH's `sftp-server` ran in WSL2 over a pipe, not through `sshd`, stopped with `SIGSTOP` before the
+  write, one run each. Once it was let go on, every write had landed, the file was no longer open, and the
+  update reported as `Timeout` had been applied.
+- **Two failures do not cut that wait** (maintainer, #9). A write the server refused, since a server that
+  refuses is answering (`after_a_refused_write_the_replies_behind_it_are_still_waited_for`). And a timeout of
+  the update alone, with every write acknowledged, since `result` is not settled then, and a slow server
+  would turn a complete upload into `Timeout`
+  (`an_unanswered_update_alone_leaves_the_close_its_own_budget`).
 - **Dropping either `close` does not leak, and no timeout is built in** (#3). Once polled, both have sent
   `CLOSE`; for one never polled, `OpenHandle`'s `Drop` sends it. On `WriteBehind`
   a drop does lose `Closed` and with it the resume point. A caller needing both bounds `flush`, reads

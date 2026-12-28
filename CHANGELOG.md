@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `WriteBehind::close` and `close_with` wait for no further reply once a write has failed with `Timeout` or
+  `WriteTimeout`. They used to give the attribute update's reply and `CLOSE`'s a full budget each, so on a
+  server that had stopped answering one file could take three timeouts to fail. An update whose reply had
+  not arrived by then is in `Closed::attributes` with the write's error, though the server may apply it.
+
 ## 0.3.1
 
 - `ReadAhead::close` sends `CLOSE` behind the reads still outstanding instead of after their replies, so

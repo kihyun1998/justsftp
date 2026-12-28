@@ -302,9 +302,12 @@ pub struct Closed {
     pub result: Result<()>,
     /// How the update given to [`WriteBehind::close_with`] went, on its own: a failure here is not in
     /// `result`. `None` if there was nothing to change, or if a write was already known to have failed
-    /// and the update was left out. After a failed write this can be [`Error::Timeout`] or
-    /// [`Error::WriteTimeout`] though the server applied the update, since the wait for its reply then
-    /// also covers the writes still ahead of it.
+    /// and the update was left out.
+    ///
+    /// After a failed write this can be [`Error::Timeout`] or [`Error::WriteTimeout`] **though the server
+    /// applied the update, or still will**. Where a write timed out, the reply to an update already sent
+    /// is not waited for, and unless it has arrived by then this is the write's own error. Where the
+    /// server refused a write, the wait for the update's reply also covers the writes still ahead of it.
     pub attributes: Option<Result<()>>,
 }
 
@@ -356,17 +359,21 @@ impl WriteBehind<'_> {
     }
 
     /// Sends `CLOSE` behind the writes still outstanding, waits for all their replies, and reports both
-    /// with the resume point, whichever way that went. Dropping this future does not wait: the handle is
-    /// still closed, and the resume point is lost. To bound the wait and keep it, bound [`Self::flush`],
-    /// read [`Self::acknowledged`], and drop the value: this would wait for the same writes again.
+    /// with the resume point, whichever way that went. Once a write has failed with [`Error::Timeout`] or
+    /// [`Error::WriteTimeout`], here or before, no further reply is waited for, `CLOSE`'s included.
+    ///
+    /// Dropping this future does not wait: the handle is still closed, and the resume point is lost. To
+    /// bound the wait and keep it, bound [`Self::flush`], read [`Self::acknowledged`], and drop the value:
+    /// this would wait for the same writes again.
     pub async fn close(self) -> Closed {
         self.close_with(AttrsUpdate::new()).await
     }
 
     /// [`Self::close`], also changing the file's attributes, its times for one. `attrs` goes by handle
     /// (`SSH_FXP_FSETSTAT`), after the writes and before `CLOSE`, and all of them are sent before any
-    /// reply is waited for, so it adds no round trip. How it went is in [`Closed::attributes`]. An empty
-    /// update is not sent, and none is sent once a write is known to have failed.
+    /// reply is waited for, so it adds no round trip. How it went is in [`Closed::attributes`], which
+    /// cannot always say so after a failed write. An empty update is not sent, and none is sent once a
+    /// write is known to have failed.
     ///
     /// ⚠️ **A partial file can end up with the new attributes**: a write can be refused after the update
     /// has gone out, and the server applies it all the same. So matching times do not mean a whole file.
@@ -381,6 +388,16 @@ impl WriteBehind<'_> {
         let closing = self.open.send_close();
 
         let written = self.flush().await;
+        if let Err(silence @ (Error::Timeout | Error::WriteTimeout)) = &written {
+            return Closed {
+                acknowledged: self.acknowledged,
+                attributes: update.map(|sent| match sent?.try_reply() {
+                    Some(answer) => status_ok(answer),
+                    None => Err(silence.repeated()),
+                }),
+                result: written,
+            };
+        }
         let attributes = match update {
             Some(sent) => Some(session.status_of(sent).await),
             None => None,

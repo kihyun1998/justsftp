@@ -57,7 +57,9 @@ the status number as it comes off the wire.
   A new variant was not added for that: `Error` is not `non_exhaustive`, so one would break an
   exhaustive `match`.
 - **`Error::repeated` is not `Clone`.** `std::io::Error` cannot be cloned, so an `Io` repeats with its
-  kind and text only; the rest are copied. A `WriteBehind` holds it for the calls after a failure.
+  kind and text only; the rest are copied. A `WriteBehind` holds it for the calls after a failure, and
+  `close_with` gives a write's timeout again as the outcome of an update it did not wait for
+  ([file transfer](file-transfer.md)).
 
 ## Code
 
