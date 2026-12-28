@@ -265,7 +265,9 @@ pub struct Closed {
     pub result: Result<()>,
     /// How the update given to [`WriteBehind::close_with`] went, on its own: a failure here is not in
     /// `result`. `None` if there was nothing to change, or if a write was already known to have failed
-    /// and the update was left out.
+    /// and the update was left out. After a failed write this can be [`Error::Timeout`] or
+    /// [`Error::WriteTimeout`] though the server applied the update, since the wait for its reply then
+    /// also covers the writes still ahead of it.
     pub attributes: Option<Result<()>>,
 }
 
@@ -334,14 +336,14 @@ impl WriteBehind<'_> {
     /// Check [`Closed::result`] and what each [`Self::write`] returned: a write refused for its length
     /// was never sent, and is not in `result`.
     pub async fn close_with(mut self, attrs: AttrsUpdate) -> Closed {
-        let known = self.check().and_then(|()| self.settle_finished());
+        let _ = self.settle_finished();
         let session = self.open.session();
         let update = fset_stat_request(self.open.handle(), attrs)
-            .filter(|_| known.is_ok())
+            .filter(|_| self.failed.is_none())
             .map(|req| session.enqueue(req));
         let closing = self.open.send_close();
 
-        let written = known.and(self.flush().await);
+        let written = self.flush().await;
         let attributes = match update {
             Some(sent) => Some(session.status_of(sent).await),
             None => None,
