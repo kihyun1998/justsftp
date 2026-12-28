@@ -142,8 +142,6 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
 
     let entries = session.list_dir(b"/home/user").await.expect("listing");
 
-    // ── ① The bytes came back. ──
-    //
     // Mutation that reddens it: decode the filename with `String::from_utf8_lossy(..).into_bytes()`
     // in `wire::Reader::string`. That is the upstream defect in one line, and this fails with
     // `EF BF BD D1 B1 EF BF BD 2E 74 78 74` against the expected eight bytes.
@@ -168,7 +166,6 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
     assert_eq!(entries[0].attrs.mtime, Some(0x2222_2222));
     assert_eq!(entries[0].attrs.extensions.len(), 1);
 
-    // ── ② An ordinary UTF-8 name is unaffected, and it is only reachable through the tail. ──
     assert_eq!(entries[1].filename, b"next");
     assert_eq!(
         entries[1].longname, b"dnext",
@@ -177,7 +174,6 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
     assert_eq!(entries[1].attrs.file_type(), Some(FileType::Directory));
     assert_eq!(entries[1].attrs.permissions(), Some(0o755));
 
-    // ── ③ The file opens by the listed bytes. ──
     let handle = session
         .open_file(&entries[0].filename, OpenFlags::READ)
         .await
@@ -186,10 +182,8 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
 
     let seen = server.await.unwrap();
 
-    // ── ④ The OPEN request carried the filename bytes. ──
-    //
-    // Mutation: route `path` through `String::from_utf8_lossy` in `Request::encode`. ③ still passes;
-    // this reddens.
+    // Mutation: route `path` through `String::from_utf8_lossy` in `Request::encode`. The open above still
+    // succeeds; this reddens.
     let (open_type, open_body) = &seen[5];
     assert_eq!(*open_type, 3, "SSH_FXP_OPEN");
     assert_eq!(&open_body[0..4], &[0, 0, 0, 5], "request id 5");
@@ -200,14 +194,12 @@ async fn a_listing_returns_the_servers_bytes_and_a_file_opens_by_them() {
         "the path on the wire is the server's bytes"
     );
 
-    // The handshake, and the four requests a listing costs.
     assert_eq!(seen[0].0, 1, "SSH_FXP_INIT");
     assert_eq!(seen[1].0, 11, "SSH_FXP_OPENDIR");
     assert_eq!(seen[2].0, 12, "SSH_FXP_READDIR");
     assert_eq!(seen[3].0, 12, "SSH_FXP_READDIR again, until EOF");
     assert_eq!(seen[4].0, 4, "SSH_FXP_CLOSE — the handle is not leaked");
 
-    // The dir handle went back out byte for byte too.
     assert_eq!(&seen[2].1[4..12], &[0, 0, 0, 4, 0x00, 0xFF, 0x80, 0x01]);
 }
 

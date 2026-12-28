@@ -134,8 +134,6 @@ async fn still_works(session: &Session, far: &mut Far) {
     assert_eq!(session.in_flight(), 0);
 }
 
-// ── values dropped without `close` ──
-
 #[tokio::test(start_paused = true)]
 async fn a_dropped_read_file_sends_one_close() {
     let (session, mut far) = connect().await;
@@ -180,8 +178,6 @@ async fn a_dropped_write_behind_sends_one_close_after_what_it_queued() {
     assert_eq!(far.settle().await, [WRITE, WRITE, CLOSE]);
     still_works(&session, &mut far).await;
 }
-
-// ── futures dropped part-way ──
 
 #[tokio::test(start_paused = true)]
 async fn a_dropped_watched_read_sends_one_close() {
@@ -234,8 +230,6 @@ async fn a_dropped_directory_walk_sends_one_close() {
     assert_eq!(far.settle().await, [READDIR, CLOSE]);
     still_works(&session, &mut far).await;
 }
-
-// ── an open nobody is left to answer ──
 
 /// Exactly one `CLOSE` reaches the server, carrying the handle the reply brought.
 async fn the_handle_is_closed_once(far: &mut Far) {
@@ -426,8 +420,6 @@ async fn closing_the_session_does_not_wait_for_the_write_budget() {
         closing.elapsed()
     );
 }
-
-// ── `close` itself ──
 
 /// An open answered and closed normally sends one `CLOSE`, with nothing left to close it again.
 #[tokio::test(start_paused = true)]

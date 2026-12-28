@@ -43,7 +43,6 @@ async fn two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_i
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
 
-        // Both requests are taken off the wire before either is answered.
         let (_, first) = read_frame(&mut server_side).await;
         let (_, second) = read_frame(&mut server_side).await;
         let (id_a, path_a) = id_and_path(&first);
@@ -51,7 +50,6 @@ async fn two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_i
         assert_eq!(path_a, b"/a");
         assert_eq!(path_b, b"/bb");
 
-        // Answered in reverse, so a first-in-first-out implementation fails.
         server_side
             .write_all(&attrs_reply(id_b, 222))
             .await
@@ -86,7 +84,6 @@ async fn the_timeout_measures_the_wait_for_a_reply_and_not_the_wait_to_send() {
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
 
-        // Longer than the 3-second budget.
         tokio::time::sleep(Duration::from_secs(5)).await;
 
         let (_, body) = read_frame(&mut server_side).await;
@@ -115,7 +112,6 @@ async fn a_server_that_never_answers_produces_a_timeout_rather_than_hanging() {
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
         read_frame(&mut server_side).await;
-        // Deliberately silent. Held open so this is a silent server, not a closed stream.
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
 
@@ -141,7 +137,7 @@ async fn a_server_that_never_answers_produces_a_timeout_rather_than_hanging() {
 async fn a_handshake_the_server_never_completes_times_out_rather_than_hanging() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
-        read_frame(&mut server_side).await; // takes the INIT and answers nothing
+        read_frame(&mut server_side).await; // INIT
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
 
@@ -182,7 +178,6 @@ async fn a_request_larger_than_the_outbound_ceiling_is_refused_before_it_is_sent
         other => panic!("expected the request to be refused, got {other:?}"),
     }
 
-    // And the ceiling is a ceiling, not a blanket refusal: a request that fits is still sent.
     assert!(session.max_read_len() > 0);
     server.abort();
 }
@@ -200,8 +195,8 @@ async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
 
-        let (t1, b1) = read_frame(&mut server_side).await; // the abandoned request, in full
-        let (t2, b2) = read_frame(&mut server_side).await; // and the next one, still aligned
+        let (t1, b1) = read_frame(&mut server_side).await;
+        let (t2, b2) = read_frame(&mut server_side).await;
         let (id2, path2) = id_and_path(&b2);
         server_side.write_all(&attrs_reply(id2, 5)).await.unwrap();
         (t1, id_and_path(&b1).1, t2, path2)
@@ -248,7 +243,6 @@ async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever
     let server = tokio::spawn(async move {
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
-        // Never reads again. The client's write half fills and stays full.
         tokio::time::sleep(Duration::from_secs(3600)).await;
     });
 
@@ -261,7 +255,6 @@ async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever
 
     match session.stat(&vec![b'a'; 4000]).await {
         Err(Error::WriteTimeout) => {}
-        // Not `Timeout`: the bytes never left.
         other => panic!("expected WriteTimeout, got {other:?}"),
     }
     server.abort();
@@ -274,8 +267,6 @@ async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever
 /// then dropped instead of answered, so it reports `Eof` and this reddens.
 #[tokio::test]
 async fn a_write_failure_reaches_the_requests_queued_behind_it() {
-    // Two pipes, so the write half fails while the read half stays alive; otherwise the liveness
-    // check refuses both requests before the writer sees them.
     let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
     let (mut server_writes, client_reads) = tokio::io::duplex(64 * 1024);
     let client_side = tokio::io::join(client_reads, client_writes);
@@ -284,7 +275,6 @@ async fn a_write_failure_reaches_the_requests_queued_behind_it() {
         let mut server_reads = server_reads;
         read_frame(&mut server_reads).await;
         server_writes.write_all(VERSION_REPLY).await.unwrap();
-        // The client's writes now fail; `server_writes` keeps its reads alive.
         drop(server_reads);
         tokio::time::sleep(Duration::from_secs(3600)).await;
         drop(server_writes);
@@ -325,7 +315,6 @@ async fn a_cancelled_request_reclaims_its_slot_in_the_pending_map() {
     let server = tokio::spawn(async move {
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
-        // Reads every request and answers none.
         loop {
             read_frame(&mut server_side).await;
         }
@@ -400,8 +389,6 @@ async fn close_drains_the_queue_rather_than_discarding_it() {
 
 #[tokio::test]
 async fn a_reply_carrying_an_id_nobody_is_waiting_on_does_not_kill_the_session() {
-    // A stray reply is dropped and the session goes on.
-    //
     // Mutation: make `read_loop` break when the pending map has no entry for the id. The second
     // `stat` below then fails with `Eof`.
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -412,7 +399,7 @@ async fn a_reply_carrying_an_id_nobody_is_waiting_on_does_not_kill_the_session()
         let (_, body) = read_frame(&mut server_side).await;
         let (id, _) = id_and_path(&body);
         server_side.write_all(&attrs_reply(id, 1)).await.unwrap();
-        server_side.write_all(&attrs_reply(9999, 2)).await.unwrap(); // nobody is waiting
+        server_side.write_all(&attrs_reply(9999, 2)).await.unwrap();
 
         let (_, body) = read_frame(&mut server_side).await;
         let (id, _) = id_and_path(&body);
@@ -441,7 +428,6 @@ async fn an_oversized_packet_on_the_reader_path_is_refused_and_the_reason_reache
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
         read_frame(&mut server_side).await;
-        // 1 MiB against a 4 KiB ceiling; 1 MiB so the mutation is safe to run.
         server_side
             .write_all(&[0x00, 0x10, 0x00, 0x00, 0x69])
             .await
@@ -455,8 +441,6 @@ async fn an_oversized_packet_on_the_reader_path_is_refused_and_the_reason_reache
     };
     let session = Session::open(client_side, config).await.expect("handshake");
 
-    // Two waiters, so a cause handed to only one of them is caught.
-    //
     // Mutation: send the cause to one waiter only and `Eof` to the rest. One of the two assertions
     // reddens; which one varies between runs.
     let (a, b) = tokio::join!(session.stat(b"/big"), session.stat(b"/also-big"));
@@ -478,8 +462,6 @@ async fn an_oversized_packet_on_the_reader_path_is_refused_and_the_reason_reache
 
 #[tokio::test]
 async fn a_stream_that_ends_fails_the_waiting_requests_instead_of_leaving_them_to_time_out() {
-    // The end of the stream fails the waiting requests at once.
-    //
     // Mutation: delete the drain loop at the end of `read_loop`. This test then hangs until the
     // 30 second default budget expires, which the harness reports rather than passing.
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -487,7 +469,7 @@ async fn a_stream_that_ends_fails_the_waiting_requests_instead_of_leaving_them_t
         read_frame(&mut server_side).await;
         server_side.write_all(VERSION_REPLY).await.unwrap();
         read_frame(&mut server_side).await;
-        drop(server_side); // the far end goes away mid-request
+        drop(server_side);
     });
 
     let session = Session::open(client_side, Config::default())
@@ -518,7 +500,6 @@ async fn a_request_issued_after_the_reader_died_fails_at_once_rather_than_waitin
     tokio::spawn(async move {
         read_frame(&mut server_reads).await;
         server_writes.write_all(VERSION_REPLY).await.unwrap();
-        // The client's read half ends here; `server_reads` keeps its write half open.
         drop(server_writes);
         tokio::time::sleep(Duration::from_secs(3600)).await;
         drop(server_reads);
@@ -530,7 +511,6 @@ async fn a_request_issued_after_the_reader_died_fails_at_once_rather_than_waitin
     };
     let session = Session::open(client_side, config).await.expect("handshake");
 
-    // Let the reader observe the end of its half.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let started = tokio::time::Instant::now();

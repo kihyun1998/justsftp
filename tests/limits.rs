@@ -298,7 +298,6 @@ async fn the_server_s_answer_is_reported_as_it_was_stated() {
 #[tokio::test]
 async fn a_server_that_does_not_advertise_it_is_never_asked() {
     let (session, seen) = connect(false, limits(0, 1, 1)).await;
-    // One ordinary round trip, so a request sent at open would already be in `seen`.
     let w = session.write_file(b"/srv/out.bin").await.expect("open");
     let chunk = w.max_chunk();
     w.close().await.expect("close");

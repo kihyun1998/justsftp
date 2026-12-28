@@ -86,7 +86,6 @@ struct Waiters {
 type Pending = Arc<Mutex<Waiters>>;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    // A poisoned map is still a usable map.
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -99,7 +98,6 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        // A no-op if the reply already arrived.
         lock(&self.pending).waiting.remove(&self.id);
     }
 }
@@ -183,7 +181,6 @@ impl Outbox {
         let (reply_tx, reply_rx) = oneshot::channel();
         let opens = matches!(req, Request::Open { .. } | Request::OpenDir { .. });
 
-        // ① Register before writing, and refuse an id still outstanding after the counter wraps.
         {
             let mut pending = lock(&self.pending);
             // Liveness first, under the lock the reader drains under: after a half-close the write half
@@ -204,7 +201,6 @@ impl Outbox {
 
         let bytes = req.encode(id);
 
-        // ② Refuse an oversized packet rather than send it.
         if bytes.len() > self.max_outbound_packet {
             return Err(Error::TooLong {
                 len: bytes.len() as u64,
@@ -212,8 +208,8 @@ impl Outbox {
             });
         }
 
-        // ③ Hand the whole packet to the writer task in one synchronous send: tokio's `write_all` is
-        //    not cancel-safe (docs/map/territory/request-pairing.md).
+        // tokio's `write_all` is not cancel-safe, so the writer task gets the whole packet in one
+        // synchronous send (docs/map/territory/request-pairing.md).
         let (written_tx, written_rx) = oneshot::channel();
         if outbound
             .send(Outbound {
@@ -318,7 +314,6 @@ impl Session {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send,
     {
-        // Before the split, so it needs no request id and no entry in the pending map.
         stream.write_all(&encode_init(VERSION)).await?;
         stream.flush().await?;
 
@@ -412,7 +407,6 @@ impl Session {
     /// ([`Config::request_timeout`], else [`Error::Timeout`]). Each clock starts when this call
     /// starts waiting on it. Dropping this future leaves `sent` able to be waited on again.
     pub(crate) async fn reply_to(&self, sent: &mut Sent) -> Result<Response> {
-        // ④ Wait for the bytes to reach the stream, on a clock; a failed write is reported.
         if let Some(written) = sent.written.as_mut() {
             let outcome = tokio::time::timeout(self.config.write_timeout, written).await;
             if outcome.is_ok() {
@@ -426,7 +420,6 @@ impl Session {
             }
         }
 
-        // ⑤ The reply clock starts here, after the bytes are on the stream.
         match tokio::time::timeout(self.config.request_timeout, &mut sent.reply).await {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => Err(Error::Eof),
@@ -438,7 +431,6 @@ impl Session {
     /// the stream ([`Config::write_timeout`], else [`Error::WriteTimeout`]), then for the reply
     /// ([`Config::request_timeout`], else [`Error::Timeout`]). Cancel-safe.
     pub async fn request(&self, req: Request) -> Result<Response> {
-        // The slot guard lives for the whole call.
         let mut sent = self.enqueue(req)?;
         self.reply_to(&mut sent).await
     }
@@ -446,10 +438,8 @@ impl Session {
     /// Ends the session, **sending what is already queued** before stopping the writer, and fails
     /// any request still waiting with [`Error::Eof`].
     pub async fn close(mut self) {
-        // Dropping the sender lets the writer finish the queue and exit; it is never aborted.
         self.outbound = None;
         if let Some(writer) = self.writer.take() {
-            // Bounded by the write budget.
             let _ = tokio::time::timeout(self.config.write_timeout, writer).await;
         }
         if let Some(reader) = self.reader.take() {
@@ -502,7 +492,6 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut wr: W, mut rx: mpsc::UnboundedRec
             continue;
         };
 
-        // The one cause reaches this job and every job queued behind it.
         let cause = Arc::new(Error::Io(e));
         let _ = job.written.send(Err(Arc::clone(&cause)));
         rx.close();
@@ -564,14 +553,12 @@ async fn read_loop<R: AsyncRead + Unpin>(mut rd: R, outbox: Outbox, max: usize) 
             Err(e) => break e,
         };
 
-        // The id first, so a body that does not decode fails only its own request.
         let decoded = Response::decode(ty, &mut r);
 
         let (waiter, abandoned) = {
             let mut pending = lock(&outbox.pending);
             (pending.waiting.remove(&id), pending.abandoned.remove(&id))
         };
-        // A reply nobody is waiting for is dropped, not fatal; an abandoned open's handle is closed.
         let unread = match waiter {
             Some(waiter) => waiter.reply.send(decoded).err().filter(|_| waiter.opens),
             None => abandoned.then_some(decoded),
@@ -581,10 +568,8 @@ async fn read_loop<R: AsyncRead + Unpin>(mut rd: R, outbox: Outbox, max: usize) 
         }
     };
 
-    // Published before the drain, so a racing request either fails fast or gets the cause.
     outbox.reader_done.store(true, Ordering::Release);
 
-    // Every waiter gets the same cause.
     let cause = Arc::new(cause);
     let mut pending = lock(&outbox.pending);
     for (_, waiter) in pending.waiting.drain() {

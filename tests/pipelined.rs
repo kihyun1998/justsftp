@@ -170,8 +170,6 @@ async fn connect() -> (Session, Far) {
     connect_with(Config::default(), 256 * 1024).await
 }
 
-// ── reading ──
-
 /// Asking for one chunk puts `depth` requests on the wire, at consecutive offsets of the chunk
 /// length, and no more until one is taken.
 #[tokio::test(start_paused = true)]
@@ -197,7 +195,6 @@ async fn the_first_chunk_puts_depth_requests_on_the_wire() {
     };
     let (mut r, reads) = tokio::join!(client, server);
 
-    // Taking one chunk makes room for one more request.
     let more = async {
         let f = far.frame_of(READ).await;
         assert_eq!(f.read_args(), (300, CHUNK));
@@ -237,7 +234,6 @@ async fn replies_in_reverse_arrive_in_file_order() {
         far.answer(&reads[2]).await;
         far.answer(&reads[1]).await;
         far.answer(&reads[0]).await;
-        // Whatever was asked after those stays unanswered; only CLOSE matters.
         loop {
             let f = far.frame().await;
             if f.kind == CLOSE {
@@ -366,7 +362,6 @@ async fn a_failure_is_reported_in_order_and_asking_again_retries_from_there() {
         let third = far.frame_of(READ).await;
         assert_eq!(third.read_args(), (200, CHUNK));
         far.status(reads[1].id, FX_FAILURE).await;
-        // The retry starts over from the failed offset, and the old third reply is not used.
         let retry = far.reads(2).await;
         assert_eq!(retry[0].read_args(), (100, CHUNK));
         assert_eq!(retry[1].read_args(), (200, CHUNK));
@@ -574,8 +569,6 @@ async fn reading_ahead_from_an_offset_starts_there() {
     tokio::join!(client, server);
 }
 
-// ── the watched read ──
-
 #[tokio::test(start_paused = true)]
 async fn a_watched_read_ahead_reports_totals_and_closes() {
     let (session, mut far) = connect().await;
@@ -627,8 +620,6 @@ async fn a_stopped_watched_read_ahead_says_so_and_closes() {
     let d = d.unwrap();
     assert_eq!((d.bytes, d.stopped), (100, true));
 }
-
-// ── writing ──
 
 const SOME: &[u8] = &[0x5A; 100];
 
@@ -947,7 +938,6 @@ async fn a_dropped_write_queues_nothing() {
 /// A write whose bytes cannot reach the stream is reported by the next call, with the real cause.
 #[tokio::test(start_paused = true)]
 async fn a_write_that_cannot_reach_the_stream_stops_the_next_one() {
-    // Two pipes, so the write half fails while the read half stays alive.
     let (client_writes, server_reads) = tokio::io::duplex(64 * 1024);
     let (server_writes, client_reads) = tokio::io::duplex(64 * 1024);
     let mut far = Far(tokio::io::join(server_reads, server_writes));
@@ -968,7 +958,6 @@ async fn a_write_that_cannot_reach_the_stream_stops_the_next_one() {
     let (w, ()) = tokio::join!(session.write_file_behind(b"/f", depth(8)), far.open());
     let mut w = w.unwrap();
 
-    // Keeps the reader alive and fails every later write.
     let (reads, writes) = far.0.into_inner();
     drop(reads);
 

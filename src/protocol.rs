@@ -70,7 +70,6 @@ impl OpenFlags {
 
     /// Whether every flag in `other` is set.
     pub const fn contains(self, other: Self) -> bool {
-        // A subset test is right for independent bits; `attrs::FileType` is the case where it is not.
         self.0 & other.0 == other.0
     }
 }
@@ -466,8 +465,6 @@ mod tests {
 
     #[test]
     fn a_non_utf8_path_reaches_the_wire_byte_for_byte() {
-        // A request addressed by the listed bytes carries them unchanged.
-        //
         // Mutation: route `path` through `String::from_utf8_lossy` in `encode`.
         let path: Vec<u8> = vec![0xC7, 0xD1, 0xB1, 0xDB, 0x2E, 0x74, 0x78, 0x74];
         let bytes = Request::Open {
@@ -500,8 +497,6 @@ mod tests {
 
     #[test]
     fn a_handle_is_opaque_bytes_and_goes_back_unchanged() {
-        // A handle that is not valid UTF-8 goes back byte for byte.
-        //
         // Mutation: route the handle through `from_utf8_lossy` in `Request::encode`.
         let handle = Handle(vec![0x00, 0xFF, 0x80, 0x01]);
         let bytes = Request::Read {

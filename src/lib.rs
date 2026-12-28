@@ -154,7 +154,6 @@ pub use protocol::{
 };
 pub use session::{Config, Session};
 
-// The README's examples are compiled by `cargo test`.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;

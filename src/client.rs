@@ -242,7 +242,6 @@ impl Session {
         chunk_len: u32,
         on_chunk: &mut (dyn FnMut(&[u8], u64) -> Walk + Send),
     ) -> Result<Download> {
-        // Built on `ReadFile`, so one place closes a read handle and advances its offset.
         let mut open = self.read_file(path).await?;
         let mut read = 0u64;
         let mut stopped = false;
@@ -430,7 +429,6 @@ impl Session {
         chunk_len: u32,
         next: &mut (dyn FnMut(u32) -> Feed + Send),
     ) -> Result<Upload> {
-        // Built on `WriteFile`, so one place closes a write handle and advances its offset.
         let mut open = self.write_file(path).await?;
         let mut stopped = false;
         let walk = async {

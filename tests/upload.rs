@@ -142,8 +142,6 @@ fn feeder(chunks: Vec<Vec<u8>>) -> impl FnMut(u32) -> Feed {
     }
 }
 
-// ── the pushable writer ─────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn a_caller_can_push_chunks_one_at_a_time() {
     let (session, seen) = connect().await;
@@ -203,7 +201,6 @@ async fn the_bytes_arrive_in_order_at_advancing_offsets() {
     assert_eq!(upload.bytes, 11);
     assert!(!upload.stopped);
     assert_eq!(seen.assembled(), b"hello world");
-    // The offset advances by what was written; a write is all or an error.
     assert_eq!(
         seen.writes().iter().map(|(o, _)| *o).collect::<Vec<_>>(),
         vec![0, 6]
@@ -261,7 +258,6 @@ async fn the_handle_is_closed_at_the_end() {
         .expect("upload");
 
     assert!(seen.closed.load(Ordering::SeqCst));
-    // Every slot reclaimed.
     assert_eq!(session.in_flight(), 0);
 }
 
@@ -286,8 +282,6 @@ async fn the_caller_is_asked_for_the_length_that_fits() {
 
     assert!(asked.iter().all(|a| *a == 1234), "got {asked:?}");
 }
-
-// ── How much fits in one packet ──────────────────────────────────────────────
 
 /// A chunk of exactly `max_chunk()` bytes is accepted.
 #[tokio::test]
@@ -321,7 +315,6 @@ async fn one_byte_past_the_ceiling_is_refused() {
         "expected TooLong, got {refused:?}"
     );
 
-    // The handle still comes back after a refusal.
     w.close().await.expect("close after a refusal");
 }
 

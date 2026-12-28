@@ -84,7 +84,6 @@ impl ReadAhead<'_> {
         }
 
         self.offset += data.len() as u64;
-        // `data.len()` is at most `front.len`, a `u32`.
         let got = data.len() as u32;
         if got < front.len && !self.ask_for_the_rest(front.offset + u64::from(got), front.len - got)
         {

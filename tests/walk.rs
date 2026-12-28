@@ -141,7 +141,6 @@ async fn a_watched_walk_reports_after_every_batch_and_the_counts_are_cumulative(
         .await
         .expect("listing");
 
-    // Three batches of four; each report is the running total.
     assert_eq!(seen_counts, vec![4, 8, 12]);
     assert_eq!(listing.entries.len(), 12);
     assert!(!listing.stopped);
@@ -165,7 +164,6 @@ async fn a_watched_walk_hands_on_each_batch_as_it_lands() {
         .await
         .expect("listing");
 
-    // Each call carries only what that round trip brought, never the running whole.
     let batch = |b: usize| {
         (0..4)
             .map(|i| format!("b{b}-f{i}"))
@@ -190,13 +188,11 @@ async fn stopping_keeps_what_was_read_and_says_it_is_a_prefix() {
         .expect("listing");
 
     assert_eq!(listing.entries.len(), 20);
-    // The flag tells "the folder holds 20" from "I stopped at 20".
     assert!(listing.stopped);
 }
 
 #[tokio::test]
 async fn stopping_stops_asking() {
-    // No `READDIR` goes out after the stop.
     let (session, seen) = connect(50, 10).await;
 
     session
@@ -245,7 +241,6 @@ async fn an_empty_directory_reports_nothing_and_is_not_a_stop() {
         .await
         .expect("listing");
 
-    // EOF on the first READDIR: there is no batch, so there is nothing to report.
     assert_eq!(called, 0);
     assert!(listing.entries.is_empty());
     assert!(!listing.stopped);
@@ -253,7 +248,6 @@ async fn an_empty_directory_reports_nothing_and_is_not_a_stop() {
 
 #[tokio::test]
 async fn list_dir_is_the_watched_walk_with_nobody_watching() {
-    // `list_dir` is the same loop, so the same round trips and the same close.
     let (session, seen) = connect(3, 4).await;
 
     let entries = session.list_dir(b"/var/log").await.expect("listing");

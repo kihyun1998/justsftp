@@ -280,8 +280,6 @@ mod tests {
 
     #[test]
     fn a_symlink_is_not_a_regular_file_and_a_socket_is_not_a_directory() {
-        // The type values that overlap bitwise, each read as exactly one type.
-        //
         // Mutation: replace `mode & S_IFMT` with a `mode & 0o100_000 != 0` style subset test in
         // `from_mode`. The symlink row then reads Regular and this reddens.
         let attrs = |mode: u32| FileAttributes {
@@ -295,8 +293,6 @@ mod tests {
         assert_eq!(attrs(0o040_755).file_type(), Some(FileType::Directory));
         assert_eq!(attrs(0o060_644).file_type(), Some(FileType::BlockDevice));
 
-        // The pairs that make `contains()` wrong, asserted as inequality so the test states the
-        // defect rather than merely exercising the happy path.
         assert_ne!(attrs(0o120_777).file_type(), Some(FileType::Regular));
         assert_ne!(attrs(0o140_755).file_type(), Some(FileType::Directory));
         assert_ne!(attrs(0o140_755).file_type(), Some(FileType::Regular));
@@ -335,9 +331,6 @@ mod tests {
 
     #[test]
     fn the_extended_tail_is_consumed_so_the_next_field_stays_aligned() {
-        // The trailing marker is what observes a skipped tail: the next read would return extension
-        // bytes instead.
-        //
         // Mutation: delete the `ATTR_EXTENDED` block in `decode`. The final assertion reddens with
         // a wrong value rather than an error.
         let mut buf: Vec<u8> = Vec::new();

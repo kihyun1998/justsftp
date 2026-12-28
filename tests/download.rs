@@ -153,8 +153,6 @@ fn expected(total: u64) -> Vec<u8> {
     (0..total).map(byte_at).collect()
 }
 
-// ── the pull-able reader ────────────────────────────────────────────────────
-
 #[tokio::test]
 async fn a_caller_can_pull_the_file_one_chunk_at_a_time() {
     let (session, seen) = connect(vec![8, 8, 4]).await;
@@ -215,7 +213,6 @@ async fn a_whole_file_arrives_in_order_and_the_totals_are_cumulative() {
         .expect("download");
 
     assert_eq!(file, expected(20));
-    // The running total, not the chunk size.
     assert_eq!(totals, vec![8, 16, 20]);
     assert_eq!(download.bytes, 20);
     assert!(!download.stopped);
@@ -224,7 +221,6 @@ async fn a_whole_file_arrives_in_order_and_the_totals_are_cumulative() {
 /// A short read is not the end of the file; only `Ok(None)` is.
 #[tokio::test]
 async fn a_short_read_is_not_the_end_of_the_file() {
-    // The first chunk comes back at half the requested length, and there is more after it.
     let (session, _seen) = connect(vec![4, 8, 8]).await;
 
     let mut file = Vec::new();
@@ -289,14 +285,12 @@ async fn stopping_keeps_what_arrived_and_says_it_is_a_prefix() {
         .expect("download");
 
     assert_eq!(download.bytes, 16);
-    // The flag tells "the file is 16 bytes" from "I stopped at 16".
     assert!(download.stopped);
     assert_eq!(file, expected(16));
 }
 
 #[tokio::test]
 async fn stopping_stops_asking() {
-    // No `READ` goes out after the stop.
     let (session, seen) = connect(vec![8; 100]).await;
 
     session
@@ -336,7 +330,6 @@ async fn the_handle_is_closed_at_the_end_of_the_file() {
         .expect("download");
 
     assert!(seen.closed.load(Ordering::SeqCst));
-    // Every slot reclaimed, including the last `EOF` read.
     assert_eq!(session.in_flight(), 0);
 }
 
