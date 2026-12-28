@@ -7,6 +7,9 @@
 - `ReadAhead::expect_end` takes the file's size from the caller. A short chunk that stops exactly there is
   then the last one, so reading a file whose size is not a multiple of the chunk length takes one round
   trip less. A file that has grown since can end at the old size. Without the call nothing changes.
+- `ReadAhead::close` after the end of the file, `read_file_ahead_watched`'s included, gives each reply
+  still due its own `request_timeout`. It used to charge them all to `CLOSE`'s, so a slow link could make
+  it report `Timeout` though every byte had arrived.
 
 ## 0.3.0
 

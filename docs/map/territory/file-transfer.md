@@ -133,13 +133,22 @@ asks for the end of a file).
   file order, `EOF` counts only when it is the front's, a failure is reported after every byte before
   it, and each clock is the time since the last reply. OpenSSH writes at each reply's offset instead
   and tracks a contiguous one (R50), which this crate's in-order callback cannot do.
-- **`next` sends only when called**, and after a failure or `EOF` gives up what was due. Calling again
-  asks again from `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
-  unless the caller wants one. A stop therefore sends no further `READ`. At the expected end what is due
-  is given up only when a later `next` reads on, after `Ok(None)` or because the size was changed, so a
-  `close` takes each reply on its own clock (`closing_at_the_expected_end_gives_each_reply_its_own_budget`).
-  It has to be given up then: the rest of the short reply was never asked for, so what is queued starts past
-  a gap (`a_new_expected_end_after_the_last_chunk_reads_on`).
+- **`next` sends only when called.** Calling again after a failure or `Ok(None)` asks again from
+  `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
+  unless the caller wants one. A stop therefore sends no further `READ`.
+- **At the end, what is still due is kept until a later `next` reads on**, at `EOF` and at the expected end
+  alike, so a `close` takes each reply on its own clock (`closing_after_eof_gives_each_reply_its_own_budget`,
+  `closing_at_the_expected_end_gives_each_reply_its_own_budget`). Given up at `EOF`, as it was before, it was
+  all charged to `CLOSE`'s one budget, and a slow link made `close` report `Timeout` with every byte handed
+  over. Reading on has to give it up, after `Ok(None)` or because the size was changed: what is queued starts
+  past `offset`, so it would land in the wrong place (`asking_again_after_eof_asks_from_there`,
+  `a_new_expected_end_after_the_last_chunk_reads_on`). A caller who sees `Ok(None)` and does
+  neither holds them, counted in `Session::in_flight`, until their replies arrive or the `ReadAhead` is
+  dropped.
+- **A failure still gives up what is due at once**, so a `close` after one can report a false `Timeout` on a
+  slow link. Keeping it would cost a caller whose server went silent a second budget: with a 3 s budget and
+  two `READ`s still due, against the fake server on 2026-12-28, `close` took 6 s instead of 3 where nothing
+  came after a `STATUS` of `FAILURE` or after a `Timeout`. At `EOF` that same price is paid.
 - **`ReadAhead::close` sends `CLOSE` behind the `READ`s still due, then takes the replies in order, on
   the front's clock** ([#6](https://github.com/kihyun1998/justsftp/issues/6);
   `close_goes_out_behind_the_reads_still_due`). A server answering in order puts `CLOSE`'s reply behind
@@ -148,8 +157,11 @@ asks for the end of a file).
   reply that does not come in time ends the wait for the rest
   (`closing_on_silent_reads_waits_for_one_budget`), and `CLOSE`'s own reply is then waited for. It rests on
   § 6.1, as `WriteBehind` does, below.
-- **That order saves a round trip only at a stop with `READ`s still due.** At `EOF` or a failure `next` has given up
-  what was due, so `close` waits for `CLOSE` alone, as before. Measured 2026-12-28 on a prototype of this
+- **That order saves a round trip only at a stop with `READ`s still due.** After a failure `next` has given up
+  what was due, so `close` waits for `CLOSE` alone; after `EOF` it takes what is due first, which a server
+  answering in order sends ahead of `CLOSE`'s reply anyway: against the server and delay below, files of 0,
+  1,000 and 100,000 bytes at depths 1, 2, 8 and 32 closed in 107 to 108 ms with the replies kept and with them
+  given up. Measured 2026-12-28 on a prototype of this
   order against `fce20c5`, OpenSSH 9.6p1's `sftp-server` in WSL2 over a pipe, not through `sshd`, its
   answers held back 100 ms, chunks of 32 KiB, medians of 9: `close` after a stop four chunks into a 4 MiB
   file took 217, 218 and 215 ms before and 109, 108 and 108 after at depths 2, 8 and 32; at depth 1, and

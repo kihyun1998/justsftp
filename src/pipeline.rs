@@ -46,10 +46,10 @@ pub struct ReadAhead<'a> {
     offset: u64,
     queue: VecDeque<PendingRead>,
     expected_end: Option<u64>,
-    end: ExpectedEnd,
+    end: End,
 }
 
-enum ExpectedEnd {
+enum End {
     NotReached,
     Reached,
     Reported,
@@ -66,15 +66,15 @@ impl ReadAhead<'_> {
     /// was asked for is refused with [`Error::TooLong`].
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
         match self.end {
-            ExpectedEnd::Reached if self.expected_end == Some(self.offset) => {
-                self.end = ExpectedEnd::Reported;
+            End::Reached if self.expected_end == Some(self.offset) => {
+                self.end = End::Reported;
                 return Ok(None);
             }
-            ExpectedEnd::Reached | ExpectedEnd::Reported => {
+            End::Reached | End::Reported => {
                 self.queue.clear();
-                self.end = ExpectedEnd::NotReached;
+                self.end = End::NotReached;
             }
-            ExpectedEnd::NotReached => {}
+            End::NotReached => {}
         }
         self.fill()?;
         let Some(front) = self.queue.front_mut() else {
@@ -88,7 +88,7 @@ impl ReadAhead<'_> {
         let data = match answer {
             Ok(Response::Data(data)) => data,
             Ok(Response::Status(s)) if s.code == StatusCode::Eof => {
-                self.queue.clear();
+                self.end = End::Reported;
                 return Ok(None);
             }
             other => {
@@ -108,7 +108,7 @@ impl ReadAhead<'_> {
         let got = data.len() as u32;
         if got < front.len {
             if got > 0 && self.expected_end == Some(self.offset) {
-                self.end = ExpectedEnd::Reached;
+                self.end = End::Reached;
             } else if !self.ask_for_the_rest(self.offset, front.len - got) {
                 self.queue.clear();
             }
@@ -222,7 +222,7 @@ impl Session {
             offset,
             queue: VecDeque::new(),
             expected_end: None,
-            end: ExpectedEnd::NotReached,
+            end: End::NotReached,
         })
     }
 

@@ -322,8 +322,8 @@ async fn eof_on_a_later_offset_waits_for_the_bytes_in_front_of_it() {
         let end = r.next().await.unwrap();
         assert_eq!(
             session.in_flight(),
-            0,
-            "what was due past the end is given up"
+            1,
+            "what was due past the end is kept for close"
         );
         r.close().await.unwrap();
         (first, end)
@@ -335,11 +335,80 @@ async fn eof_on_a_later_offset_waits_for_the_bytes_in_front_of_it() {
         far.answer(&reads[0]).await;
         let next = far.frame_of(READ).await;
         assert_eq!(next.read_args(), (200, CHUNK));
-        far.close().await;
+        let c = far.at_once(CLOSE).await;
+        far.status(next.id, FX_EOF).await;
+        far.status(c.id, FX_OK).await;
     };
     let ((first, end), ()) = tokio::join!(client, server);
     assert_eq!(first, bytes_at(0, CHUNK));
     assert_eq!(end, None);
+    assert_eq!(session.in_flight(), 0);
+}
+
+/// After `EOF`, `close` takes what is still due on its own clock, as any stop does.
+#[tokio::test(start_paused = true)]
+async fn closing_after_eof_gives_each_reply_its_own_budget() {
+    let config = Config {
+        request_timeout: Duration::from_secs(3),
+        ..Config::default()
+    };
+    let (session, mut far) = connect_with(config, 256 * 1024).await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(3))
+            .await
+            .unwrap();
+        assert_eq!(r.next().await.unwrap(), None);
+        r.close().await
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(3).await;
+        far.status(reads[0].id, FX_EOF).await;
+        let c = far.at_once(CLOSE).await;
+        for id in [reads[1].id, reads[2].id] {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            far.status(id, FX_EOF).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        far.status(c.id, FX_OK).await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert!(closed.is_ok(), "{closed:?}");
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
+}
+
+/// Asking again after `EOF` asks from there, and what was asked past it does not take its place.
+#[tokio::test(start_paused = true)]
+async fn asking_again_after_eof_asks_from_there() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(2))
+            .await
+            .unwrap();
+        assert_eq!(r.next().await.unwrap(), None);
+        assert_eq!(r.offset(), 0);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, CHUNK));
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(2).await;
+        far.status(reads[0].id, FX_EOF).await;
+        let again = far.reads(2).await;
+        assert_eq!(again[0].read_args(), (0, CHUNK));
+        assert_eq!(again[1].read_args(), (100, CHUNK));
+        far.answer(&reads[1]).await;
+        far.answer(&again[0]).await;
+        let c = far.at_once(CLOSE).await;
+        far.answer(&again[1]).await;
+        far.status(c.id, FX_OK).await;
+    };
+    tokio::join!(client, server);
 }
 
 /// A failure at the front is reported where it happened, and the bytes before it are all
