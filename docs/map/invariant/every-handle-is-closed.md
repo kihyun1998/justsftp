@@ -39,9 +39,9 @@ another territory.
   [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862); R55). A debug assertion
   used to stand in its place, which panicked when a caller's future was dropped and leaked in release.
   What this gives up: forgetting `close` is no longer loud, and a failure of that `CLOSE` goes unseen.
-- **A stop is answered only when a batch or chunk lands**, so it waits up to one round trip, and on
-  `ReadAhead` also for the replies already due. Ending the loop sooner by dropping the future also
-  closes, but reports nothing. Once answered, no further request goes out.
+- **A stop is answered only when a batch or chunk lands**, so it waits up to one round trip. Once
+  answered, only `CLOSE` goes out, and its reply is waited for; on `ReadAhead` the replies already due are
+  taken first. Ending the loop sooner by dropping the future also closes, but reports nothing.
 
 ## Territories it holds in
 
@@ -49,8 +49,9 @@ another territory.
   walk's error, then the close's.
 - [File transfer](../territory/file-transfer.md) — `read_file_watched` and `write_file_watched` are
   built on `ReadFile` / `WriteFile`, and `read_file_ahead_watched` on `ReadAhead`; all of them hold an
-  `OpenHandle`, the one place a handle is closed. `WriteBehind`'s `close` and `close_with` send `CLOSE`
-  before they learn how the writes went, so it goes whichever way that is.
+  `OpenHandle`, the one place a handle is closed. `ReadAhead`'s `close` and
+  `WriteBehind`'s `close` and `close_with` send `CLOSE` before they take the replies still due, so it goes
+  whichever way those are.
 - [Request pairing](../territory/request-pairing.md) — an open nobody is left to answer is closed from
   the reply path.
 - [Session lifetime](../territory/session-lifetime.md) — `Session::close` drains the writer's queue
@@ -80,5 +81,5 @@ Any new request whose reply carries a handle (it joins `OPEN` and `OPENDIR` wher
 `opening`), any new loop that holds a server handle, and any change that keeps requests outstanding when a loop
 ends. A read's late reply needs no draining for the session's sake, because a reply nobody waits for
 is dropped, but `CLOSE`'s reply comes after it on a server answering in order, so its clock would count
-them; a write's must be taken, since that is how a failure is learned, before or after `CLOSE` is sent
-([file transfer](../territory/file-transfer.md)).
+them; a write's must be taken, since that is how a failure is learned. Either can be taken after `CLOSE`
+is sent, which saves a round trip ([file transfer](../territory/file-transfer.md)).

@@ -98,18 +98,21 @@ impl ReadAhead<'_> {
         self.offset
     }
 
-    /// Hands the handle back to the server and reports how that went. Sends no further `READ`, and
-    /// first waits for the replies still due, each on its own clock from the front of the queue,
-    /// discarding them. Dropping this future does not wait: `CLOSE` goes out at once.
+    /// Sends `CLOSE` behind the `READ`s still outstanding, waits for all their replies, each on its own
+    /// clock from the front of the queue, and reports how the close went. The bytes still due are
+    /// discarded, and no further `READ` is sent. Dropping this future does not wait: the handle is
+    /// still closed.
     pub async fn close(mut self) -> Result<()> {
+        let session = self.open.session();
+        let closing = self.open.send_close();
         while let Some(front) = self.queue.front_mut() {
-            if self.open.session().reply_to(&mut front.sent).await.is_err() {
+            if session.reply_to(&mut front.sent).await.is_err() {
                 self.queue.clear();
                 break;
             }
             self.queue.pop_front();
         }
-        self.open.close().await
+        session.status_of(closing).await
     }
 
     /// Sends requests until `depth` are outstanding. A send that fails with others still outstanding
@@ -182,7 +185,7 @@ impl Session {
     }
 
     /// [`Self::read_file_watched`] with up to `depth` requests outstanding. `on_chunk` is told in file
-    /// order. Answering [`Walk::Stop`] sends no further request and closes the handle; the bytes
+    /// order. Answering [`Walk::Stop`] sends no further `READ`, and `CLOSE` goes out at once; the bytes
     /// already on their way are waited for and discarded, so a stop can take up to `depth` replies.
     /// Dropping this future also closes the handle, as soon as the open's reply arrives if it is
     /// still due, and reports nothing.

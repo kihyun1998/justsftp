@@ -23,8 +23,9 @@ The loops build their results separately and share no loop. A caller treats them
 
 - [Listing](../territory/listing.md) — `Walk`, `Listing`.
 - [File transfer](../territory/file-transfer.md) — `Download`, `Feed`, `Upload`.
-  `read_file_ahead_watched` reports through `Download` too. A stop there sends no further request and
-  waits for what was already sent, discarding it, so a slow link does not turn it into `Timeout`.
+  `read_file_ahead_watched` reports through `Download` too. A stop there sends `CLOSE` and no
+  further `READ`, then takes the replies already due before `CLOSE`'s, each on its own clock, so a slow
+  link does not turn it into `Timeout`.
 
 ## What a violation looks like
 

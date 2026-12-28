@@ -105,12 +105,23 @@ No record in this repository. The maintainer's decisions and their reasons are o
   and tracks a contiguous one (R50), which this crate's in-order callback cannot do.
 - **`next` sends only when called**, and after a failure or `EOF` gives up what was due. Calling again
   asks again from `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
-  unless the caller wants one. A stop therefore sends nothing further.
-- **`ReadAhead::close` takes the replies still due before it sends `CLOSE`, on the front's clock.** A
-  server answering in order puts `CLOSE`'s reply behind them, so waiting on that reply alone charges all
-  of them to one budget: a stop on a slow link came back `Timeout`, losing
-  `Download::stopped` (`a_stop_on_a_slow_link_still_says_it_stopped`). A reply that does not come in
-  time ends the wait, and `CLOSE` still goes.
+  unless the caller wants one. A stop therefore sends no further `READ`.
+- **`ReadAhead::close` sends `CLOSE` behind the `READ`s still due, then takes the replies in order, on
+  the front's clock** ([#6](https://github.com/kihyun1998/justsftp/issues/6);
+  `close_goes_out_behind_the_reads_still_due`). A server answering in order puts `CLOSE`'s reply behind
+  theirs, so waiting on that reply alone charges all of them to one budget: a stop on a slow link came
+  back `Timeout`, losing `Download::stopped` (`a_stop_on_a_slow_link_still_says_it_stopped`). A `READ`
+  reply that does not come in time ends the wait for the rest, and `CLOSE`'s own reply is then waited for.
+  It rests on § 6.1, as `WriteBehind` does, below.
+- **Only a stop with `READ`s still due saves the round trip.** At `EOF` or a failure `next` has given up
+  what was due, so `close` waits for `CLOSE` alone, as before. Measured 2026-12-28 on a prototype of this
+  order against `fce20c5`, OpenSSH 9.6p1's `sftp-server` in WSL2 over a pipe, not through `sshd`, its
+  answers held back 100 ms, chunks of 32 KiB, medians of 9: `close` after a stop four chunks into a 4 MiB
+  file took 217, 218 and 215 ms before and 109, 108 and 108 after at depths 2, 8 and 32; at depth 1, and
+  after the end at every depth, 108 to 109 both ways. The final code, through a second harness on the same
+  server, took 107 to 108 after a stop at depths 1, 2, 8 and 32, and 2,000 stops at depth 8 on one session
+  all reported `stopped`, against a server that had refused a 37th open file. A real link, and a server
+  answering out of order, were not measured.
 - **`ReadAhead` refuses a reply longer than asked** (`TooLong`), since it would overlap the next offset;
   `ReadFile` still accepts one, below. A zero-length reply is handed over as an empty chunk and asked
   again, the rule the loops above already follow; OpenSSH ends on a second one (R48).
@@ -142,8 +153,8 @@ No record in this repository. The maintainer's decisions and their reasons are o
 - **After a write fails, the update's outcome can be a false `Timeout` or `WriteTimeout`.** The replies
   still due are given up, above, so the update's clock also counts the writes ahead of it. `CLOSE`'s clock
   did so before #5 too, where the write's failure comes first in `result` and hides it.
-- **Dropping either `close` does not leak, and no timeout is built in** (#3). `WriteBehind` has sent
-  `CLOSE` by then; `ReadAhead` waits before it does, and `OpenHandle`'s `Drop` sends it. On `WriteBehind`
+- **Dropping either `close` does not leak, and no timeout is built in** (#3). Once polled, both have sent
+  `CLOSE`; for one never polled, `OpenHandle`'s `Drop` sends it. On `WriteBehind`
   a drop does lose `Closed` and with it the resume point. A caller needing both bounds `flush`, reads
   `acknowledged` and drops the value; calling `close` afterwards would wait for the same writes again.
   Whether that is enough was not decided.
@@ -225,9 +236,6 @@ No record in this repository. The maintainer's decisions and their reasons are o
 - **`close` has no overall deadline of its own.** A server answering just inside each budget can hold it
   for the two budgets once per request still due, `CLOSE` and an update included; a caller bounds it from
   outside.
-- **`ReadAhead::close` still waits before it sends `CLOSE`**, so by reading a stop costs a
-  round trip more than it needs. Sending `CLOSE` first and then taking the replies in order, as
-  `WriteBehind` does, would keep the clocks right. Left alone in #5.
 - **A length of 0 is still accepted on the older paths.** `ReadAhead`'s `chunk_len` is a `NonZeroU32`, but
   `read_file_watched` and `ReadFile::next` take a `u32`: answered with `EOF`, 0 reports a complete empty
   file, and answered with empty `DATA`, empty chunks forever. Changing them is a breaking change.

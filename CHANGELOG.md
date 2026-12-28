@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `ReadAhead::close` sends `CLOSE` behind the reads still outstanding instead of after their replies, so
+  stopping part way, `read_file_ahead_watched`'s stop included, waits one round trip less.
+
 ## 0.3.0
 
 - **Breaking:** `Closed` has a new public field, `attributes`. Code that builds a `Closed` or matches it

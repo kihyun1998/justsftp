@@ -454,7 +454,7 @@ async fn a_close_never_polled_still_sends_one_close() {
     still_works(&session, &mut far).await;
 }
 
-/// A `ReadAhead::close` dropped while it waits for what is due still gets `CLOSE` out.
+/// A `ReadAhead::close` dropped while it waits for what is due sends `CLOSE` exactly once.
 #[tokio::test(start_paused = true)]
 async fn a_read_ahead_close_dropped_while_waiting_sends_one_close() {
     let (session, mut far) = connect().await;

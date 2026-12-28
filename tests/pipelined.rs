@@ -416,7 +416,7 @@ async fn a_reply_longer_than_asked_is_refused() {
     tokio::join!(client, server);
 }
 
-/// A stop sends no further `READ`: closing takes the replies already due, sends `CLOSE`, and the
+/// A stop sends no further `READ`: closing sends `CLOSE`, takes the replies already due, and the
 /// session goes on.
 #[tokio::test(start_paused = true)]
 async fn closing_early_takes_what_is_due_and_sends_no_further_read() {
@@ -622,12 +622,41 @@ async fn a_stopped_watched_read_ahead_says_so_and_closes() {
         far.open().await;
         let reads = far.reads(2).await;
         far.answer(&reads[0]).await;
-        far.close().await;
-        far.silent().await;
+        let c = far.at_once(CLOSE).await;
+        far.status(c.id, FX_OK).await;
     };
     let (d, ()) = tokio::join!(client, server);
     let d = d.unwrap();
     assert_eq!((d.bytes, d.stopped), (100, true));
+    far.silent().await;
+}
+
+/// `CLOSE` goes out behind the reads still due, before they are answered, and nothing follows it.
+#[tokio::test(start_paused = true)]
+async fn close_goes_out_behind_the_reads_still_due() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(3))
+            .await
+            .unwrap();
+        r.next().await.unwrap();
+        r.close().await
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(3).await;
+        far.answer(&reads[0]).await;
+        let c = far.at_once(CLOSE).await;
+        far.answer(&reads[1]).await;
+        far.answer(&reads[2]).await;
+        far.status(c.id, FX_OK).await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    closed.unwrap();
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
 }
 
 const SOME: &[u8] = &[0x5A; 100];
