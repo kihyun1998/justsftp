@@ -65,8 +65,10 @@
 //! One request at a time moves one chunk per round trip. [`ReadAhead`] and [`WriteBehind`] keep up
 //! to a depth of your choosing outstanding, and still hand bytes over in file order.
 //! Other requests on the same session wait behind them, which on a slow link can reach a timeout:
-//! both types say how to keep those requests quick. [`WriteBehind::close_with`] sets a file's times or
-//! permissions as it closes it, with no round trip of their own.
+//! both types say how to keep those requests quick. [`ReadAhead::expect_end`] takes a size you already
+//! know and saves the round trip that asks for the end, unless the last chunk is a full one.
+//! [`WriteBehind::close_with`] sets a file's times or permissions as it closes it, with no round trip of
+//! their own.
 //!
 //! ```no_run
 //! # async fn demo(session: justsftp::Session) -> Result<(), justsftp::Error> {

@@ -1588,3 +1588,285 @@ async fn finishing_gives_each_reply_its_own_budget() {
     assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
     closed.result.unwrap();
 }
+
+/// A short reply stopping at the expected end is the end: the rest is not asked for, `next` says
+/// `None` without an answer to what is still due, and `CLOSE` goes out at once.
+#[tokio::test(start_paused = true)]
+async fn a_short_reply_at_the_expected_end_ends_the_file() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(2))
+            .await
+            .unwrap();
+        r.expect_end(30);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, 30));
+        assert_eq!(r.next().await.unwrap(), None);
+        assert_eq!(r.offset(), 30);
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(2).await;
+        far.data(reads[0].id, &bytes_at(0, 30)).await;
+        let c = far.at_once(CLOSE).await;
+        far.status(reads[1].id, FX_EOF).await;
+        far.status(c.id, FX_OK).await;
+    };
+    tokio::join!(client, server);
+    assert_eq!(session.in_flight(), 0);
+    far.silent().await;
+}
+
+/// Reads one short reply of 30 bytes, from `offset`, with `size` as the expected end, and returns the
+/// `READ` for the rest, or `None` where `CLOSE` came instead.
+async fn asked_after_a_short_reply(offset: u64, size: u64) -> Option<(u64, u32)> {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead_from(b"/f", offset, chunk(), depth(1))
+            .await
+            .unwrap();
+        r.expect_end(size);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(offset, 30));
+        assert_eq!(r.next().await.unwrap(), None);
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let first = far.frame_of(READ).await;
+        far.data(first.id, &bytes_at(offset, 30)).await;
+        let next = far.frame().await;
+        if next.kind == CLOSE {
+            far.status(next.id, FX_OK).await;
+            return None;
+        }
+        assert_eq!(next.kind, READ);
+        far.status(next.id, FX_EOF).await;
+        far.close().await;
+        Some(next.read_args())
+    };
+    tokio::join!(client, server).1
+}
+
+/// An expected end that the short reply does not stop at leaves the end to the server: 0, a file
+/// that grew, and one that shrank.
+#[tokio::test(start_paused = true)]
+async fn an_expected_end_elsewhere_still_asks_for_the_rest() {
+    for size in [0, 29, 31, 100, 5000] {
+        assert_eq!(
+            asked_after_a_short_reply(0, size).await,
+            Some((30, 70)),
+            "size {size}"
+        );
+    }
+}
+
+/// The expected end is the whole file's size, so a resumed read compares its place in the file and
+/// not the bytes it read.
+#[tokio::test(start_paused = true)]
+async fn a_resumed_read_compares_the_expected_end_with_its_place_in_the_file() {
+    assert_eq!(asked_after_a_short_reply(1000, 30).await, Some((1030, 70)));
+    assert_eq!(asked_after_a_short_reply(1000, 1030).await, None);
+}
+
+/// A server that answers short part way has the rest asked for, and the file ends where that rest
+/// stops short at the expected end.
+#[tokio::test(start_paused = true)]
+async fn a_short_reply_part_way_is_not_the_expected_end() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(2))
+            .await
+            .unwrap();
+        r.expect_end(150);
+        let mut got = Vec::new();
+        while let Some(chunk) = r.next().await.unwrap() {
+            got.push(chunk);
+        }
+        r.close().await.unwrap();
+        got
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(2).await;
+        far.data(reads[0].id, &bytes_at(0, 30)).await;
+        let rest = far.at_once(READ).await;
+        assert_eq!(rest.read_args(), (30, 70));
+        far.answer(&rest).await;
+        let third = far.at_once(READ).await;
+        assert_eq!(third.read_args(), (200, CHUNK));
+        far.data(reads[1].id, &bytes_at(100, 50)).await;
+        let c = far.at_once(CLOSE).await;
+        far.status(third.id, FX_EOF).await;
+        far.status(c.id, FX_OK).await;
+    };
+    let (got, ()) = tokio::join!(client, server);
+    assert_eq!(got, [bytes_at(0, 30), bytes_at(30, 70), bytes_at(100, 50)]);
+}
+
+/// A zero-length reply where the expected end already is, at 0 or past it, brings no byte that
+/// reached it, so it is an empty chunk and asked again.
+#[tokio::test(start_paused = true)]
+async fn a_zero_length_reply_at_the_expected_end_is_asked_again() {
+    for at in [0, 1000] {
+        let (session, mut far) = connect().await;
+        let client = async {
+            let mut r = session
+                .read_file_ahead_from(b"/f", at, chunk(), depth(1))
+                .await
+                .unwrap();
+            r.expect_end(at);
+            assert!(r.next().await.unwrap().unwrap().is_empty());
+            assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(at, CHUNK));
+            r.close().await.unwrap();
+        };
+        let server = async {
+            far.open().await;
+            let first = far.frame_of(READ).await;
+            far.data(first.id, &[]).await;
+            let again = far.at_once(READ).await;
+            assert_eq!(again.read_args(), (at, CHUNK));
+            far.answer(&again).await;
+            far.close().await;
+        };
+        tokio::join!(client, server);
+    }
+}
+
+/// Asking again after the expected end asks from there, and hands over what a grown file holds.
+#[tokio::test(start_paused = true)]
+async fn asking_again_after_the_expected_end_asks_from_there() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(2))
+            .await
+            .unwrap();
+        r.expect_end(30);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, 30));
+        assert_eq!(r.next().await.unwrap(), None);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(30, CHUNK));
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(2).await;
+        far.data(reads[0].id, &bytes_at(0, 30)).await;
+        let again = far.reads(2).await;
+        assert_eq!(again[0].read_args(), (30, CHUNK));
+        assert_eq!(again[1].read_args(), (130, CHUNK));
+        far.answer(&again[0]).await;
+        far.close().await;
+    };
+    tokio::join!(client, server);
+}
+
+/// At the expected end `close` takes what is still due on its own clock, as any stop does, whether
+/// or not `next` has said `None`.
+#[tokio::test(start_paused = true)]
+async fn closing_at_the_expected_end_gives_each_reply_its_own_budget() {
+    for told in [false, true] {
+        let config = Config {
+            request_timeout: Duration::from_secs(3),
+            ..Config::default()
+        };
+        let (session, mut far) = connect_with(config, 256 * 1024).await;
+
+        let client = async {
+            let mut r = session
+                .read_file_ahead(b"/f", chunk(), depth(3))
+                .await
+                .unwrap();
+            r.expect_end(30);
+            assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, 30));
+            if told {
+                assert_eq!(r.next().await.unwrap(), None);
+            }
+            r.close().await
+        };
+        let server = async {
+            far.open().await;
+            let reads = far.reads(3).await;
+            far.data(reads[0].id, &bytes_at(0, 30)).await;
+            let c = far.at_once(CLOSE).await;
+            for id in [reads[1].id, reads[2].id] {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                far.status(id, FX_EOF).await;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            far.status(c.id, FX_OK).await;
+        };
+        let (closed, ()) = tokio::join!(client, server);
+        assert!(closed.is_ok(), "told {told}: {closed:?}");
+    }
+}
+
+/// A size given again after the last chunk replaces the first: the read goes on from there, and what
+/// was asked past the gap does not take its place.
+#[tokio::test(start_paused = true)]
+async fn a_new_expected_end_after_the_last_chunk_reads_on() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(2))
+            .await
+            .unwrap();
+        r.expect_end(30);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, 30));
+        r.expect_end(150);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(30, CHUNK));
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(130, 20));
+        assert_eq!(r.next().await.unwrap(), None);
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let reads = far.reads(2).await;
+        far.data(reads[0].id, &bytes_at(0, 30)).await;
+        far.answer(&reads[1]).await;
+        let again = far.reads(2).await;
+        assert_eq!(again[0].read_args(), (30, CHUNK));
+        assert_eq!(again[1].read_args(), (130, CHUNK));
+        far.answer(&again[0]).await;
+        let third = far.frame_of(READ).await;
+        far.data(again[1].id, &bytes_at(130, 20)).await;
+        let c = far.at_once(CLOSE).await;
+        far.status(third.id, FX_EOF).await;
+        far.status(c.id, FX_OK).await;
+    };
+    tokio::join!(client, server);
+}
+
+/// A full chunk stopping at the expected end was not short, so the end is still asked for.
+#[tokio::test(start_paused = true)]
+async fn a_full_chunk_at_the_expected_end_still_asks() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut r = session
+            .read_file_ahead(b"/f", chunk(), depth(1))
+            .await
+            .unwrap();
+        r.expect_end(100);
+        assert_eq!(r.next().await.unwrap().unwrap(), bytes_at(0, CHUNK));
+        assert_eq!(r.next().await.unwrap(), None);
+        r.close().await.unwrap();
+    };
+    let server = async {
+        far.open().await;
+        let first = far.frame_of(READ).await;
+        far.answer(&first).await;
+        let next = far.at_once(READ).await;
+        assert_eq!(next.read_args(), (100, CHUNK));
+        far.status(next.id, FX_EOF).await;
+        far.close().await;
+    };
+    tokio::join!(client, server);
+}

@@ -12,7 +12,9 @@ Versions read:
   resolves to.
 - **OpenSSH portable** `master` at `ccc26c76cd47` — `PROTOCOL`, `sftp-server.c`, `sftp-client.c`.
 - **OpenSSH portable** at `102bee7f3a87` — the transfer loops, rows R46 to R52, and finishing an upload,
-  rows R60 to R62.
+  rows R60 to R62, and the end of a download, row R66.
+- **pkg/sftp** at `2385ba05d036` and **paramiko** at `e93073265bd7` — how each finds the end of a file,
+  rows R63 to R65.
 - **russh 0.63.1** — what PenTerm depends on, and what the throughput was measured over.
 - **tokio 1.53.1** — from the local cargo registry, rows R56 and R57.
 - **draft-ietf-secsh-filexfer-02** (SFTP v3) and **RFC 4251**.
@@ -129,6 +131,20 @@ At `102bee7f3a87`:
 | R60 | `sftp-server.c:1820-1892` | `process` takes one packet off the queue and runs its handler to the end before the next. |
 | R61 | `sftp-server.c:1026-1088` | `process_fsetstat` changes the open file: size, permissions, times, then owner, and answers with the last failure among them. |
 | R62 | `sftp-client.c:2261-2269` | after an upload, `sftp_fsetstat` if attributes are kept, then `sftp_close`, each waiting for its reply; the first's failure does not change the result. |
+| R66 | `sftp-client.c:1750-1760`, `:1820-1831` | a download goes on past the expected size, one request at a time, until a `READ` is answered with a `STATUS`, `EOF` at the end of the file. |
+
+## pkg/sftp
+
+| id | path:lines @2385ba05d036 | what it shows |
+|---|---|---|
+| R63 | `client.go:138-139` | *"Some "read once" servers will delete the file if they receive a stat call on an open file and then the download will fail."* No server is named. |
+| R64 | `client.go:1651-1661`, `:1754-1765`, `:1791-1820` | `WriteTo` stats first, unless concurrent reads are turned off, and then reads one request at a time (`:1635-1637`). A file of at most one packet, or not a regular one, is read one request at a time to the end; for the others the size picks the concurrency, and a short reply is written and followed by the next offset, its rest not asked for. It ends on `EOF`. |
+
+## paramiko
+
+| id | path:lines @e93073265bd7 | what it shows |
+|---|---|---|
+| R65 | `paramiko/sftp_file.py:450-456`, `:471-482` | `prefetch` asks only up to `file_size`, from the caller or else from its own `stat`, which *"can cause exceptions or hangs"*. |
 
 ## russh
 

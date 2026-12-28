@@ -14,7 +14,9 @@ No record in this repository. The maintainer's decisions and their reasons are o
 [#1](https://github.com/kihyun1998/justsftp/issues/1#issuecomment-6677251816) (pipelining) and
 [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862) (closing on drop,
 `Closed`), 2026-11-06, and are marked below. Those marked #5 were made on 2026-12-28 for
-[#5](https://github.com/kihyun1998/justsftp/issues/5) (finishing an upload in one wait).
+[#5](https://github.com/kihyun1998/justsftp/issues/5) (finishing an upload in one wait), and those
+marked #8 on the same day for [#8](https://github.com/kihyun1998/justsftp/issues/8) (the round trip that
+asks for the end of a file).
 
 ## Design model
 
@@ -23,7 +25,34 @@ No record in this repository. The maintainer's decisions and their reasons are o
   `data.len() < len` as `EOF` silently truncates the download: the file arrives, opens, and is wrong.
   Only `Ok(None)` is `EOF`, and the offset advances by what arrived, never by what was asked for — a
   loop that advanced by what it asked for would re-read and skip at the same time, and the assembled
-  file would be silently corrupt rather than short.
+  file would be silently corrupt rather than short. `ReadAhead::expect_end`, below, does not relax this:
+  a short reply alone is still never the end.
+- **A short reply that stops exactly at a size the caller gave is the end** (maintainer, #8:
+  `ReadAhead::expect_end`). Asking for the rest costs a round trip on every read whose last
+  chunk is not a full one, and either fact alone truncates: a short reply on a server that answers short part
+  way, a size on a file that states 0. `next` decides before it returns the chunk, since that is where it
+  would ask for the rest, and the following call answers `Ok(None)`. In every other case, no size given
+  included, the requests are those sent without it (`an_expected_end_elsewhere_still_asks_for_the_rest`).
+  The size is the whole file's, so a resumed read compares its offset, not the bytes it read.
+- **The price of a given size is that `Ok(None)` can come before the server's end** (accepted by the
+  maintainer, #8, and in the public docs). A file that grew, or a size stated wrong, ends early where a
+  short reply happens to stop at that size; no byte before it is missing, and calling `next`
+  again reads on. Seen against OpenSSH 9.6p1 by giving 261,120, its longest reply, as the size of a 4 MiB
+  file read in chunks of 300,000: it ended there.
+- **Decided against for the same round trip** (#8): sending `FSTAT` on every file, since pkg/sftp
+  documents servers that delete a file on a stat call while it is open (R63) and an unanswered one would
+  hold the file for a whole budget; taking a short reply, or `EOF` at a later offset, as the end; sending
+  `CLOSE` behind the `READ` for the rest and reopening if that brings data, which may join two different
+  files; and only documenting that a caller may stop at its size, which cuts every grown file and reads a
+  size of 0 as an empty one.
+- **What a given size saves**: opening, reading and closing, 2026-12-28, this crate against OpenSSH 9.6p1's
+  `sftp-server` in WSL2 over a pipe, not through `sshd`, its answers held back 100 ms, chunks of 32 KiB,
+  medians of 9, without and with the size. 1,000 bytes: 433 to 434 ms and 323 to 325 at depths 1, 2 and 8.
+  100,000 bytes: 756 and 650 at depth 1, 542 and 433 at 2, 479 and 372 at 8. 32,768 bytes, one full
+  chunk: no difference. On that server, sizes that were right, 0, one off either way, half and five times
+  the file's all gave the same bytes at each depth, as did three `/proc` files, which state 0. So did 600
+  reads of a 4 MiB file from random offsets, the size replaced at random between chunks and every early
+  `Ok(None)`, 967 of them, read on from.
 - **There is no short write, and that is the asymmetry with reading.** `SSH_FXP_WRITE` answers
   `SSH_FXP_STATUS` — it wrote everything or it failed. So the offset advances by exactly what was
   handed over, and there is no partial-progress case to get wrong.
@@ -37,7 +66,8 @@ No record in this repository. The maintainer's decisions and their reasons are o
   could write it would be a size limit disguised as a return type; the bytes go out through the
   callback one chunk at a time, and where they land is the caller's.
 - **No `stat` first.** A denominator for a progress bar is the caller's question and costs a round
-  trip. Unlike a listing, a file *can* have one — `SSH_FXP_STAT` answers a file's size.
+  trip. Unlike a listing, a file *can* have one — `SSH_FXP_STAT` answers a file's size. A caller who has
+  it already, from a listing for one, can hand it to `ReadAhead::expect_end`; the crate still sends none.
 - **A zero-length `DATA` reply is not treated as `EOF`, and is not guarded against either.** The
   draft gives it no meaning, so inventing one would be inventing a workaround for a server defect
   nobody has measured. The failure it would produce is a total that stops moving while the caller's
@@ -105,7 +135,11 @@ No record in this repository. The maintainer's decisions and their reasons are o
   and tracks a contiguous one (R50), which this crate's in-order callback cannot do.
 - **`next` sends only when called**, and after a failure or `EOF` gives up what was due. Calling again
   asks again from `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
-  unless the caller wants one. A stop therefore sends no further `READ`.
+  unless the caller wants one. A stop therefore sends no further `READ`. At the expected end what is due
+  is given up only when a later `next` reads on, after `Ok(None)` or because the size was changed, so a
+  `close` takes each reply on its own clock (`closing_at_the_expected_end_gives_each_reply_its_own_budget`).
+  It has to be given up then: the rest of the short reply was never asked for, so what is queued starts past
+  a gap (`a_new_expected_end_after_the_last_chunk_reads_on`).
 - **`ReadAhead::close` sends `CLOSE` behind the `READ`s still due, then takes the replies in order, on
   the front's clock** ([#6](https://github.com/kihyun1998/justsftp/issues/6);
   `close_goes_out_behind_the_reads_still_due`). A server answering in order puts `CLOSE`'s reply behind
@@ -114,7 +148,7 @@ No record in this repository. The maintainer's decisions and their reasons are o
   reply that does not come in time ends the wait for the rest
   (`closing_on_silent_reads_waits_for_one_budget`), and `CLOSE`'s own reply is then waited for. It rests on
   § 6.1, as `WriteBehind` does, below.
-- **Only a stop with `READ`s still due saves the round trip.** At `EOF` or a failure `next` has given up
+- **That order saves a round trip only at a stop with `READ`s still due.** At `EOF` or a failure `next` has given up
   what was due, so `close` waits for `CLOSE` alone, as before. Measured 2026-12-28 on a prototype of this
   order against `fce20c5`, OpenSSH 9.6p1's `sftp-server` in WSL2 over a pipe, not through `sshd`, its
   answers held back 100 ms, chunks of 32 KiB, medians of 9: `close` after a stop four chunks into a 4 MiB
@@ -125,7 +159,8 @@ No record in this repository. The maintainer's decisions and their reasons are o
   answering out of order, were not measured.
 - **`ReadAhead` refuses a reply longer than asked** (`TooLong`), since it would overlap the next offset;
   `ReadFile` still accepts one, below. A zero-length reply is handed over as an empty chunk and asked
-  again, the rule the loops above already follow; OpenSSH ends on a second one (R48).
+  again, the rule the loops above already follow; OpenSSH ends on a second one (R48). That holds at the
+  expected end too: it brings no byte that reached the size, so a size of 0 never ends a file.
 - **No ramp.** The first `next` sends `depth` requests, where OpenSSH starts at one and adds per reply
   (R47): a small file costs extra requests and no extra round trip, and nothing has measured that as a
   problem. Nor does a short reply shrink later requests (R49): the caller fixed the chunk.
@@ -190,7 +225,7 @@ No record in this repository. The maintainer's decisions and their reasons are o
   (`write`, `written`, `close`), `Feed`, `Upload`, `Session::write_file`,
   `Session::overwrite_file`, `Session::write_file_from`, `Session::write_file_watched`,
   `Session::write`
-- `src/pipeline.rs` — `ReadAhead` (`next`, `offset`, `close`), `WriteBehind` (`write`, `flush`,
+- `src/pipeline.rs` — `ReadAhead` (`next`, `expect_end`, `offset`, `close`), `WriteBehind` (`write`, `flush`,
   `acknowledged`, `offset`, `max_chunk`, `close`, `close_with`), `Closed`, `Session::read_file_ahead`,
   `Session::read_file_ahead_from`, `Session::read_file_ahead_watched`, `Session::write_file_behind`,
   `Session::write_file_behind_from`
@@ -205,6 +240,10 @@ No record in this repository. The maintainer's decisions and their reasons are o
   the contiguous offset follow OpenSSH; the front-of-queue wait does not, and writes are shaped like
   `russh-sftp`'s oldest-ack wait, with clocks it does not have. A drop queuing `CLOSE` is `russh-sftp`'s
   too (R55).
+- On the end of a file, read for [#8](https://github.com/kihyun1998/justsftp/issues/8): OpenSSH asks for the
+  rest of every short reply and ends on `EOF` (R49, R66). pkg/sftp does not ask for the rest of a regular
+  file over one packet, and goes on to the next offset (R64). paramiko's `prefetch` takes the size from the
+  caller, as `expect_end` does, and asks only up to it (R65).
 
 ## Cross-cutting invariants
 
@@ -234,6 +273,7 @@ No record in this repository. The maintainer's decisions and their reasons are o
 
 - **What a ramp would save on many small files is unmeasured**, and so is whether shrinking requests
   would recover what a server short on every request costs at a real RTT.
+- **`read_file_ahead_watched`, `ReadFile` and `read_file_watched` take no size** and still ask for the rest.
 - **`close` has no overall deadline of its own.** A server answering just inside each budget can hold it
   for the two budgets once per request still due, `CLOSE` and an update included; a caller bounds it from
   outside.

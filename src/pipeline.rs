@@ -45,17 +45,37 @@ pub struct ReadAhead<'a> {
     depth: usize,
     offset: u64,
     queue: VecDeque<PendingRead>,
+    expected_end: Option<u64>,
+    end: ExpectedEnd,
+}
+
+enum ExpectedEnd {
+    NotReached,
+    Reached,
+    Reported,
 }
 
 impl ReadAhead<'_> {
-    /// The next chunk of up to the chunk length, or `None` at end of file. A short chunk is not the
-    /// end, and a zero-length reply is passed on as an empty one. Dropping this future loses nothing;
-    /// the next call picks up the same chunk.
+    /// The next chunk of up to the chunk length, or `None` at end of file: where the server said so,
+    /// or where a short chunk stopped at the size given to [`Self::expect_end`]. Any other short chunk
+    /// is not the end, and a zero-length reply is passed on as an empty one. Dropping this future loses
+    /// nothing; the next call picks up the same chunk.
     ///
-    /// A failure is reported after every byte before it. Calling again asks again from
-    /// [`Self::offset`], as [`crate::ReadFile::next`] does. A reply longer than was asked for is
-    /// refused with [`Error::TooLong`].
+    /// A failure is reported after every byte before it. Calling again, after a failure or after
+    /// `None`, asks again from [`Self::offset`], as [`crate::ReadFile::next`] does. A reply longer than
+    /// was asked for is refused with [`Error::TooLong`].
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>> {
+        match self.end {
+            ExpectedEnd::Reached if self.expected_end == Some(self.offset) => {
+                self.end = ExpectedEnd::Reported;
+                return Ok(None);
+            }
+            ExpectedEnd::Reached | ExpectedEnd::Reported => {
+                self.queue.clear();
+                self.end = ExpectedEnd::NotReached;
+            }
+            ExpectedEnd::NotReached => {}
+        }
         self.fill()?;
         let Some(front) = self.queue.front_mut() else {
             return Err(Error::Eof);
@@ -86,11 +106,31 @@ impl ReadAhead<'_> {
 
         self.offset += data.len() as u64;
         let got = data.len() as u32;
-        if got < front.len && !self.ask_for_the_rest(front.offset + u64::from(got), front.len - got)
-        {
-            self.queue.clear();
+        if got < front.len {
+            if got > 0 && self.expected_end == Some(self.offset) {
+                self.end = ExpectedEnd::Reached;
+            } else if !self.ask_for_the_rest(self.offset, front.len - got) {
+                self.queue.clear();
+            }
         }
         Ok(Some(data))
+    }
+
+    /// Gives the size the file is known to have, to save the round trip that asks what follows its last
+    /// chunk. `size` is the whole file's, also for a read that started at an offset.
+    ///
+    /// From then on, a chunk shorter than was asked for that stops exactly at `size` is the last one:
+    /// what follows it is not asked for, and [`Self::next`] then answers `None`. Everywhere else the end
+    /// still comes from the server, so a size that is too large, too small or 0 cuts nothing off by
+    /// itself. Nothing is saved where what is left to read, from the offset the read started at to
+    /// `size`, is a multiple of the chunk length. A later call replaces the size.
+    ///
+    /// ⚠️ **`None` can then mean that `size` was reached, not that the file ends there.** A file that
+    /// grew after its size was read, or whose size was stated wrong, ends early where a short chunk
+    /// happens to stop at `size`. No byte before that is missing, and calling [`Self::next`] again asks
+    /// for more. Where the size is not known, do not call this.
+    pub fn expect_end(&mut self, size: u64) {
+        self.expected_end = Some(size);
     }
 
     /// Where the next chunk starts: everything before it has been handed over.
@@ -181,6 +221,8 @@ impl Session {
             depth: depth.get(),
             offset,
             queue: VecDeque::new(),
+            expected_end: None,
+            end: ExpectedEnd::NotReached,
         })
     }
 

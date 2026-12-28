@@ -4,6 +4,9 @@
 
 - `ReadAhead::close` sends `CLOSE` behind the reads still outstanding instead of after their replies, so
   stopping part way, `read_file_ahead_watched`'s stop included, waits one round trip less.
+- `ReadAhead::expect_end` takes the file's size from the caller. A short chunk that stops exactly there is
+  then the last one, so reading a file whose size is not a multiple of the chunk length takes one round
+  trip less. A file that has grown since can end at the old size. Without the call nothing changes.
 
 ## 0.3.0
 

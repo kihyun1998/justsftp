@@ -39,7 +39,8 @@ leaving it the choice.
   `READ`'s length and does not reach for `max_read_len` on its own; `write_file_watched` passes
   `chunk_len` to `next` and writes what comes back unsplit, so the caller reads exactly what fits
   from its source instead of the crate re-splitting it. `ReadAhead` and `WriteBehind` take the depth as
-  a required argument, and nothing here holds a default.
+  a required argument, and nothing here holds a default. `ReadAhead::expect_end` takes a file's size from
+  the caller, who judges whether to trust it; the crate compares it with the offset and never asks for one.
 - [Transfer lengths](../territory/transfer-lengths.md) — `Config::max_outbound_packet` refuses;
   `max_read_len` and `WriteFile::max_chunk` report what fits so a caller can split.
 - [Request pairing](../territory/request-pairing.md) — `enqueue` returns without awaiting and stays

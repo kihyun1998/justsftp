@@ -26,6 +26,9 @@ The loops build their results separately and share no loop. A caller treats them
   `read_file_ahead_watched` reports through `Download` too. A stop there sends `CLOSE` and no
   further `READ`, then takes the replies already due before `CLOSE`'s, each on its own clock, so a slow
   link does not turn it into `Timeout`.
+  **One exception, on purpose** (maintainer, [#8](https://github.com/kihyun1998/justsftp/issues/8)): with
+  `ReadAhead::expect_end`, `Ok(None)` does not say whether the server's end or the given size was reached,
+  so a file that grew can end early with no flag. The caller gave the size, and the public docs say so.
 
 ## What a violation looks like
 
