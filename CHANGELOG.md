@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - `ReadAhead::close` sends `CLOSE` behind the reads still outstanding instead of after their replies, so
   stopping part way, `read_file_ahead_watched`'s stop included, waits one round trip less.
