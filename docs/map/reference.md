@@ -2,7 +2,8 @@
 
 The pinned record of every outside source a note or a comment relies on. A note links a row here
 rather than restating a file and line. Rows were checked against the source at the version named;
-a line number belongs to that version only.
+a line number belongs to that version only. A map sync (`synced at` in [MAP](MAP.md)) checks notes
+against the code and does not re-fetch these rows.
 
 Versions read:
 
@@ -148,3 +149,20 @@ At `102bee7f3a87`:
   § 10.1 (v3 added STATUS's message and language tag).
 - **RFC 4251 § 5** — an SSH `string` is *"arbitrary length binary string ... allowed to contain
   arbitrary binary data, including null characters and 8-bit characters"*.
+
+## PenTerm
+
+The application this crate was designed in, and its known consumer.
+
+- **Cite it as text, never as a link**: `gh repo view kihyun1998/penterm` does not resolve. The design
+  comes from its ADR-0089 ("PenTerm owns its SFTP implementation") and its ticket notes; what the code
+  still needs from those records is in the notes here.
+- **"PenTerm `2aec7cd40`, 2026-11-06" is one reading of the consumer's side**, from the maintainer's
+  local checkout: `src-tauri/Cargo.toml`, its uses of this crate, ADR-0089's amendment and its
+  `sftp-transfer` note.
+- **"(PenTerm)" after a number** means it was measured in PenTerm's app or suite and has not been
+  re-measured here. It is evidence for the rule, not a property of this crate's tests.
+- **"An earlier draft" or "an earlier version" in a note** comes from PenTerm's comments. It cannot be
+  checked here, unlike the rule it explains.
+- **PenTerm keeps its consumer side** — how it opens the channel, how it sanitises a server's STATUS
+  message, how it draws a byte filename — in its own `sftp-transfer` note.

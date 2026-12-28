@@ -10,7 +10,7 @@ encodes, every `Response` it can decode, the handshake's two halves (`SSH_FXP_IN
 
 **None** in this repository. The verb set follows PenTerm's ADR-0011 § SFTP scope (S1) — listing,
 transfer and basic metadata, bounded by the SFTP protocol rather than by a packet list, with each
-extension admitted on its own argument (see [MAP](../MAP.md#penterm-provenance)).
+extension admitted on its own argument (cited as text: [reference](../reference.md#penterm)).
 
 ## Design model
 
