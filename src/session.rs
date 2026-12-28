@@ -212,8 +212,8 @@ impl Outbox {
             });
         }
 
-        // ③ Hand the whole packet to the writer task in one synchronous send. Writing inline here
-        //    would not be cancel-safe (docs/map/territory/request-pairing.md).
+        // ③ Hand the whole packet to the writer task in one synchronous send: tokio's `write_all` is
+        //    not cancel-safe (docs/map/territory/request-pairing.md).
         let (written_tx, written_rx) = oneshot::channel();
         if outbound
             .send(Outbound {
@@ -263,7 +263,6 @@ impl Session {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        // The handshake is on a clock too (docs/map/territory/session-lifetime.md).
         let (stream, server) =
             match tokio::time::timeout(config.request_timeout, Self::handshake(stream, &config))
                 .await
@@ -333,8 +332,7 @@ impl Session {
         let server = decode_version(&mut Reader::new(&body))?;
 
         // This refusal is what lets `Response::decode` read STATUS's message and language tag
-        // unconditionally
-        // (docs/map/territory/packets.md).
+        // unconditionally: v2 has neither (docs/map/territory/packets.md).
         if server.version != VERSION {
             return Err(Error::UnsupportedVersion {
                 theirs: server.version,
@@ -483,8 +481,6 @@ impl std::fmt::Debug for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // The reader is aborted and the writer is not: aborting the writer could leave half a
-        // packet on the wire (docs/map/territory/session-lifetime.md).
         self.outbound = None;
         if let Some(reader) = self.reader.take() {
             reader.abort();
@@ -556,7 +552,6 @@ fn eof_as_eof(e: std::io::Error) -> Error {
 
 /// The response loop. One packet at a time, each handed to whoever is waiting on its id.
 async fn read_loop<R: AsyncRead + Unpin>(mut rd: R, outbox: Outbox, max: usize) {
-    // Why the loop ended is carried to the waiters (docs/map/territory/request-pairing.md).
     let cause = loop {
         let (ty, body) = match read_packet(&mut rd, max).await {
             Ok(p) => p,

@@ -219,7 +219,6 @@ async fn stopping_stops_asking() {
 
 #[tokio::test]
 async fn a_stopped_walk_still_closes_the_handle() {
-    // `CLOSE` goes out after a stop (docs/map/invariant/every-handle-is-closed.md).
     let (session, seen) = connect(50, 10).await;
 
     session

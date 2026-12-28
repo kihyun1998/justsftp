@@ -255,8 +255,6 @@ async fn corrupting_one_byte_of_the_fixture_changes_exactly_that_byte() {
 
 #[tokio::test]
 async fn a_server_offering_a_version_this_client_does_not_speak_is_refused() {
-    // A v2 server is refused at the handshake (docs/map/territory/packets.md).
-    //
     // Mutation: delete the version check in `Session::open`. This reddens.
     let (client_side, mut server_side) = tokio::io::duplex(1024);
     tokio::spawn(async move {

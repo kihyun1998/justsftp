@@ -27,7 +27,6 @@ pub(crate) mod packet {
     pub const STAT: u8 = 17;
     pub const RENAME: u8 = 18;
     pub const READLINK: u8 = 19;
-    // SYMLINK (20) is deliberately absent (docs/map/territory/packets.md).
     pub const STATUS: u8 = 101;
     pub const HANDLE: u8 = 102;
     pub const DATA: u8 = 103;
@@ -85,7 +84,6 @@ impl std::ops::BitOr for OpenFlags {
 
 /// An opaque token the server gave to address an open file or directory, kept as the bytes it
 /// sent. It is a plain value: nothing closes it when dropped.
-// Bytes for the same reason as a path: docs/map/invariant/paths-are-bytes.md.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handle(pub Vec<u8>);
 
@@ -103,7 +101,6 @@ pub struct DirEntry {
     pub filename: Vec<u8>,
     /// The server's `ls -l`-style rendering. The only place a v3 server states a file's type as
     /// text, which matters when `attrs` carries no mode. Bytes, since it contains the filename.
-    // Kept, where both reference implementations discard it: docs/map/territory/packets.md.
     pub longname: Vec<u8>,
     /// The entry's attributes, as far as the server stated them.
     pub attrs: FileAttributes,
@@ -111,7 +108,6 @@ pub struct DirEntry {
 
 /// What this client can ask for. There is no `SSH_FXP_SYMLINK`: servers disagree on its argument
 /// order.
-// Why SYMLINK is left out: docs/map/territory/packets.md.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// `SSH_FXP_OPEN`: open a file. Answered with a handle.
@@ -361,7 +357,7 @@ impl Response {
             packet::DATA => Ok(Self::Data(r.string()?)),
             packet::NAME => {
                 let count = r.u32()?;
-                // Reserves at most what the remaining bytes could hold, at 12 bytes an entry
+                // An entry is at least 12 bytes on the wire: two string lengths and a flags word
                 // (docs/map/invariant/the-far-end-sizes-nothing.md).
                 let cap = (count as usize).min(r.remaining() / 12 + 1);
                 let mut entries = Vec::with_capacity(cap);

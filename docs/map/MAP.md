@@ -64,8 +64,8 @@ cargo test 2>&1 | grep '^test result'               # the suite, per target
 - **Symbols, never line numbers** — except in [reference](reference.md), where each line number is
   pinned to a named version.
 - **Plain relative markdown links.**
-- **Published docs carry no map paths.** A public item's pointer to its note is a plain `//` line
-  ([package](territory/package-and-release.md)).
+- **Published docs carry no map paths**, and no comment is only a path: the note's `## Code` names the
+  symbol ([package](territory/package-and-release.md)).
 - **Provenance.** A claim names its evidence: a symbol, a test, a reference row, a commit, or a source
   with its date.
 

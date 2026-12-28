@@ -121,14 +121,12 @@ mod tests {
 
     #[test]
     fn a_string_is_a_length_and_raw_bytes_and_is_never_decoded() {
-        // 한글.txt in EUC-KR, which is not valid UTF-8 (docs/map/invariant/paths-are-bytes.md).
-        //
         // Mutation that reddens this: make `string()` return
         // `String::from_utf8_lossy(..).into_bytes()`.
         // A `Vec`, not a literal: against a literal `invalid_from_utf8` fires at build time, and the
         // fixture's precondition is meant to be a runtime assertion.
-        let owned: Vec<u8> = vec![0xC7, 0xD1, 0xB1, 0xDB, 0x2E, 0x74, 0x78, 0x74];
-        let raw: &[u8] = &owned;
+        let euc_kr_name: Vec<u8> = vec![0xC7, 0xD1, 0xB1, 0xDB, 0x2E, 0x74, 0x78, 0x74];
+        let raw: &[u8] = &euc_kr_name;
         assert!(
             std::str::from_utf8(raw).is_err(),
             "fixture must not be valid UTF-8"

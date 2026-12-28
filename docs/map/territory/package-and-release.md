@@ -36,9 +36,9 @@ call when it moved out of PenTerm (PenTerm ADR-0089, *Amendment — the crate is
 - **The README's Rust examples compile.** `lib.rs` includes the README as a `#[cfg(doctest)]` item,
   so `cargo test` checks them; an example that needs another crate (`russh`) is marked `ignore`.
 - **Published docs carry no repository pointers.** The crate root's `//!` and every public item's
-  `///` are rendered on docs.rs, where `docs/map/...` points nowhere. A pointer from a public item to
-  its note is a plain `//` line; private modules' `//!` headers and private items' `///` are not
-  published.
+  `///` are rendered on docs.rs, where `docs/map/...` points nowhere. A public item
+  gets no `//` line that only points at its note: the note's `## Code` names the symbol. Private
+  modules' `//!` headers and private items' `///` are not published.
 - **`include` decides what the `.crate` holds**: `src`, `tests`, the README, the changelog, the two
   licences and `Cargo.toml`. `tests/` ships; `docs/` and `logo/` do not.
 - **The logo is referenced by absolute `raw.githubusercontent.com/.../main/logo/...` URLs and is not

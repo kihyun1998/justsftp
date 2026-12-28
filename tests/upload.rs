@@ -288,9 +288,6 @@ async fn the_caller_is_asked_for_the_length_that_fits() {
 }
 
 // ── How much fits in one packet ──────────────────────────────────────────────
-//
-// The first two pin agreement between `max_chunk()` and `write()`; the third pins the value
-// (docs/map/territory/verification.md).
 
 /// A chunk of exactly `max_chunk()` bytes is accepted.
 #[tokio::test]

@@ -7,7 +7,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// `SSH_FXP_STATUS` codes, v3 (draft-ietf-secsh-filexfer-02 § 7). A code v3 does not name is
 /// carried as `Unknown`, not refused.
-// Why `Unknown` and codes 6 and 7 are carried: docs/map/territory/errors.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusCode {
     /// Code 0. The request succeeded.

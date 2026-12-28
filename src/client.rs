@@ -156,7 +156,6 @@ impl Session {
         }
         .await;
 
-        // Closed whichever way the walk ended (docs/map/invariant/every-handle-is-closed.md).
         let closed = dir.close().await;
         walk?;
         closed?;

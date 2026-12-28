@@ -17,7 +17,8 @@ const S_IFMT: u32 = 0o170_000;
 const S_IPERM: u32 = 0o7777;
 
 /// What kind of thing a directory entry is, read from the type field of the POSIX mode word.
-// Masked and compared for equality, never tested as a subset: docs/map/territory/file-attributes.md.
+// POSIX type values share bits, so a subset test would call a symlink a regular file:
+// docs/map/territory/file-attributes.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileType {
     /// A named pipe (`S_IFIFO`).
@@ -134,8 +135,6 @@ impl FileAttributes {
 
 /// A request to change attributes. **Every field starts absent and can only be filled by an
 /// explicit call**, and there is no conversion from [`FileAttributes`].
-// A read value cannot be written back, which is what keeps a stale size from truncating a file:
-// docs/map/territory/file-attributes.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttrsUpdate {
     size: Option<u64>,

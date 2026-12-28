@@ -211,7 +211,6 @@ async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
         .await
         .expect("handshake");
 
-    // 2,000 bytes, or the write finishes before the drop lands (docs/map/territory/verification.md).
     let long_path = vec![b'a'; 2000];
     {
         let mut doomed = Box::pin(session.stat(&long_path));
@@ -510,7 +509,8 @@ async fn a_stream_that_ends_fails_the_waiting_requests_instead_of_leaving_them_t
 /// the full budget and fails with `Timeout` instead of `Eof`.
 #[tokio::test(start_paused = true)]
 async fn a_request_issued_after_the_reader_died_fails_at_once_rather_than_waiting_out_the_budget() {
-    // Two independent pipes, not one duplex split in two (docs/map/territory/verification.md).
+    // Two independent pipes: halves from `tokio::io::split` share one stream, so dropping one signals
+    // nothing (docs/map/territory/verification.md).
     let (client_writes, mut server_reads) = tokio::io::duplex(64 * 1024);
     let (mut server_writes, client_reads) = tokio::io::duplex(64 * 1024);
     let client_side = tokio::io::join(client_reads, client_writes);
