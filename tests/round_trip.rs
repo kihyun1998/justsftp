@@ -237,7 +237,8 @@ async fn corrupting_one_byte_of_the_fixture_changes_exactly_that_byte() {
 
 #[tokio::test]
 async fn a_server_offering_a_version_this_client_does_not_speak_is_refused() {
-    // Mutation: delete the version check in `Session::open`. This reddens.
+    // Mutation: delete the version check in `Session::handshake`. `Session::open` then succeeds with
+    // version 2.
     let (client_side, mut server_side) = tokio::io::duplex(1024);
     tokio::spawn(async move {
         read_frame(&mut server_side).await;

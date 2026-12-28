@@ -59,8 +59,8 @@ async fn two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_i
         .await
         .expect("handshake");
 
-    // Mutation that reddens this: in `read_loop`, ignore the decoded id and instead pop any waiter
-    // out of the map. Each caller then receives the other's size and both assertions fail.
+    // Mutation that reddens this: in `read_loop`, ignore the decoded id and instead remove the waiter
+    // with the lowest id. `/a` then gets `/bb`'s size. Removing any waiter reddens only on some runs.
     let (a, b) = tokio::join!(session.stat(b"/a"), session.stat(b"/bb"));
 
     assert_eq!(a.expect("/a").size, Some(111), "/a must get /a's answer");
@@ -120,8 +120,8 @@ async fn a_server_that_never_answers_produces_a_timeout_rather_than_hanging() {
     server.abort();
 }
 
-// Mutation: remove the `timeout` wrapper around the handshake in `Session::open`. This test then
-// hangs rather than failing, which the harness reports.
+// Mutation: remove the `timeout` wrapper around the handshake in `Session::open`. The paused clock
+// then runs to the server's end, and this fails with `Eof` instead of `Timeout`.
 #[tokio::test(start_paused = true)]
 async fn a_handshake_the_server_never_completes_times_out_rather_than_hanging() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -170,7 +170,7 @@ async fn a_request_larger_than_the_outbound_ceiling_is_refused_before_it_is_sent
 }
 
 // Mutation: move the write back inline under a lock in `request()`. The second `read_frame` on the
-// server then never completes, and this hangs.
+// server then never completes, and this fails with `Timeout` after the 30 second default budget.
 #[tokio::test]
 async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -216,8 +216,9 @@ async fn a_cancelled_request_does_not_leave_half_a_packet_on_the_wire() {
     assert_eq!(p2, b"/second");
 }
 
-// Mutation: replace the `timeout(write_timeout, written_rx)` in `Session::request` with a bare
-// `written_rx.await`. This test then hangs instead of failing.
+// Mutation: replace the `timeout` around `written` in `Session::reply_to` with a bare
+// `written.await`. The paused clock then runs to the server's end, and this fails with
+// `SessionEnded`, its cause a `BrokenPipe`, instead of `WriteTimeout`.
 #[tokio::test(start_paused = true)]
 async fn a_server_that_stops_reading_fails_the_write_rather_than_hanging_forever() {
     let (client_side, mut server_side) = tokio::io::duplex(8);
@@ -284,7 +285,7 @@ async fn a_write_failure_reaches_the_requests_queued_behind_it() {
     server.abort();
 }
 
-// Mutation: empty the body of `impl Drop for Slot`. The final assertion goes from 0 to 3.
+// Mutation: empty the body of `impl Drop for Slot`. The first count after a drop is then 1, not 0.
 #[tokio::test(start_paused = true)]
 async fn a_cancelled_request_reclaims_its_slot_in_the_pending_map() {
     let (client_side, mut server_side) = tokio::io::duplex(64 * 1024);
@@ -328,8 +329,8 @@ async fn a_cancelled_request_reclaims_its_slot_in_the_pending_map() {
     server.abort();
 }
 
-// Mutation: abort the writer before dropping the sender in `close()`. The server's second
-// `read_frame` then never completes and this hangs.
+// Mutation: abort the writer before dropping the sender in `close()`. The packet is then cut short
+// and the server's second `read_frame` fails with `UnexpectedEof`.
 #[tokio::test]
 async fn close_drains_the_queue_rather_than_discarding_it() {
     let (client_side, mut server_side) = tokio::io::duplex(8);

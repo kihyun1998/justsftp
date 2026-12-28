@@ -513,8 +513,8 @@ mod tests {
 
     #[test]
     fn write_sends_the_handle_then_the_offset_then_the_data() {
-        // Mutation: swap `w.u64(*offset)` and `w.string(data)`. Nothing else in the crate reddens,
-        // while against a real server the write would land gigabytes into the file.
+        // Mutation: swap `w.u64(*offset)` and `w.string(data)`. Against a real server the write would
+        // land gigabytes into the file.
         let bytes = Request::Write {
             handle: Handle(vec![0xAA]),
             offset: 0x0102_0304_0506_0708,

@@ -328,8 +328,8 @@ mod tests {
 
     #[test]
     fn the_extended_tail_is_consumed_so_the_next_field_stays_aligned() {
-        // Mutation: delete the `ATTR_EXTENDED` block in `decode`. The final assertion reddens with
-        // a wrong value rather than an error.
+        // Mutation: delete the `ATTR_EXTENDED` block in `decode`. The `extensions` assertion then
+        // sees an empty list.
         let mut buf: Vec<u8> = Vec::new();
         buf.extend_from_slice(&(ATTR_PERMISSIONS | ATTR_EXTENDED).to_be_bytes());
         buf.extend_from_slice(&0o100_644u32.to_be_bytes()); // permissions
