@@ -60,8 +60,9 @@ is learned.
 - [File transfer](file-transfer.md) — the loops keep one promise: told after each landing, a stop
   sends no further request, and a stop is reported. A change to it here leaves the download and upload
   promising the old one.
-- [Path verbs](path-verbs.md) — a walk ends by `close_handle` even when the walk failed; a change to
-  how that reports its error changes which of the two errors a walk returns.
+- [Every handle is closed](../invariant/every-handle-is-closed.md) — a walk ends by `OpenHandle::close`
+  even when the walk failed; a change to how that reports its error changes which of the two errors a walk
+  returns.
 
 ## Known holes / open
 

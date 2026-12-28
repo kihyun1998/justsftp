@@ -76,6 +76,8 @@ let session = justsftp::Session::open(channel.into_stream(), justsftp::Config::d
   caller that drives the loop itself; `write_file_from` and `read_file_from` to resume.
 - Several requests outstanding: `ReadAhead`, `WriteBehind` and `read_file_ahead_watched`, at a depth
   you choose, with bytes still in file order and the acknowledged offset reported after a failure.
+  `WriteBehind::close_with` sets a file's times or permissions as it closes it, with no round trip of
+  their own.
 - Metadata: `stat`, `lstat`, `fstat`, `set_stat`, `remove`, `rename`, `mkdir`, `rmdir`, `read_link`.
 - `limits@openssh.com`: asked at open; the server's stated limits lower read and write lengths.
 - Separate timeouts for writing a request and for the reply, and requests that are safe to cancel.

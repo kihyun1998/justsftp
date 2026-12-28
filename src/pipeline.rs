@@ -4,7 +4,8 @@
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use crate::client::{status_ok, unexpected, Download, OpenHandle, Walk};
+use crate::attrs::AttrsUpdate;
+use crate::client::{fset_stat_request, status_ok, unexpected, Download, OpenHandle, Walk};
 use crate::error::{Error, Result, StatusCode};
 use crate::protocol::{Handle, OpenFlags, Request, Response};
 use crate::session::{Sent, Session};
@@ -242,8 +243,8 @@ struct PendingWrite {
 /// them**: one write can fail while the next is accepted. Resume from that offset, not from the
 /// file's size.
 ///
-/// **Call [`Self::close`] to learn the outcome.** Dropped without it, the writes already queued still
-/// go, then the handle is closed, and nothing says how any of that went.
+/// **Call [`Self::close`] or [`Self::close_with`] to learn the outcome.** Dropped without either, the
+/// writes already queued still go, then the handle is closed, and nothing says how any of that went.
 pub struct WriteBehind<'a> {
     open: OpenHandle<'a>,
     depth: usize,
@@ -262,6 +263,10 @@ pub struct Closed {
     pub acknowledged: u64,
     /// The first failure among the queued writes and the close, if any.
     pub result: Result<()>,
+    /// How the update given to [`WriteBehind::close_with`] went, on its own: a failure here is not in
+    /// `result`. `None` if there was nothing to change, or if a write was already known to have failed
+    /// and the update was left out.
+    pub attributes: Option<Result<()>>,
 }
 
 impl WriteBehind<'_> {
@@ -311,17 +316,41 @@ impl WriteBehind<'_> {
         self.open.session().max_write_len(self.open.handle())
     }
 
-    /// Waits for every queued write and hands the handle back, whichever way that went, and reports
-    /// both with the resume point. Dropping this future does not wait: `CLOSE` goes out at once, and
-    /// the resume point goes with it. To bound the wait and keep it, bound [`Self::flush`], read
-    /// [`Self::acknowledged`], and drop the value: this would wait for the same writes again.
-    pub async fn close(mut self) -> Closed {
-        let flushed = self.flush().await;
-        let acknowledged = self.acknowledged;
-        let closed = self.open.close().await;
+    /// Sends `CLOSE` behind the writes still outstanding, waits for all their replies, and reports both
+    /// with the resume point, whichever way that went. Dropping this future does not wait: the handle is
+    /// still closed, and the resume point is lost. To bound the wait and keep it, bound [`Self::flush`],
+    /// read [`Self::acknowledged`], and drop the value: this would wait for the same writes again.
+    pub async fn close(self) -> Closed {
+        self.close_with(AttrsUpdate::new()).await
+    }
+
+    /// [`Self::close`], also changing the file's attributes, its times for one. `attrs` goes by handle
+    /// (`SSH_FXP_FSETSTAT`), after the writes and before `CLOSE`, and all of them are sent before any
+    /// reply is waited for, so it adds no round trip. How it went is in [`Closed::attributes`]. An empty
+    /// update is not sent, and none is sent once a write is known to have failed.
+    ///
+    /// ⚠️ **A partial file can end up with the new attributes**: a write can be refused after the update
+    /// has gone out, and the server applies it all the same. So matching times do not mean a whole file.
+    /// Check [`Closed::result`] and what each [`Self::write`] returned: a write refused for its length
+    /// was never sent, and is not in `result`.
+    pub async fn close_with(mut self, attrs: AttrsUpdate) -> Closed {
+        let known = self.check().and_then(|()| self.settle_finished());
+        let session = self.open.session();
+        let update = fset_stat_request(self.open.handle(), attrs)
+            .filter(|_| known.is_ok())
+            .map(|req| session.enqueue(req));
+        let closing = self.open.send_close();
+
+        let written = known.and(self.flush().await);
+        let attributes = match update {
+            Some(sent) => Some(session.status_of(sent).await),
+            None => None,
+        };
+        let closed = session.status_of(closing).await;
         Closed {
-            acknowledged,
-            result: flushed.and(closed),
+            acknowledged: self.acknowledged,
+            result: written.and(closed),
+            attributes,
         }
     }
 

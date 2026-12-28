@@ -153,7 +153,9 @@ recoverable by a later change.
   upload below about 279 KB/s would report `WriteTimeout`, and a download through `Session::read` below
   about 557 KB/s `Timeout`. `ReadAhead` and `WriteBehind` call `reply_to` on the front only, so each
   budget there is the time since the last reply; `the_reply_clock_runs_from_the_front_of_the_queue` and
-  `the_write_clock_runs_from_the_front_of_the_queue` hold it. That protects their own replies only.
+  `the_write_clock_runs_from_the_front_of_the_queue` hold it. `WriteBehind::close_with` waits on the
+  update and `CLOSE` the same way, after the writes (`finishing_gives_each_reply_its_own_budget`). That
+  protects their own replies only.
 - **Other requests on the session wait behind a deep queue, and no session-wide cap bounds that**
   (maintainer, 2026-11-06, [#2](https://github.com/kihyun1998/justsftp/issues/2#issuecomment-6678676352)).
   They wait on their own clock. A `stat` during a transfer, against OpenSSH 9.6 through a relay at RTT

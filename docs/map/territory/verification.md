@@ -98,7 +98,8 @@ drive a real `Session` against a fake server over an in-memory pipe, and the CI 
   `a_handle_whose_receiver_has_gone_is_closed` puts that state in the map and runs the real `read_loop`,
   and `a_reply_racing_the_drop_is_closed_by_exactly_one_side` races two OS threads for 20,000 rounds,
   which a removed `Receiver::close` fails within the first few hundred (seen at round 256). On one core
-  it can only pass.
+  it can only pass. A `CLOSE` refused for its id is out of reach too, and
+  `a_close_that_could_not_be_queued_goes_out_on_drop` sets the id up there.
 - **The fake servers answer in order, one frame at a time, except where order is the subject.**
   `walk.rs`, `download.rs` and `upload.rs` loop on read-then-reply. Only
   `two_requests_in_flight_are_answered_out_of_order_and_each_caller_gets_its_own_reply` and

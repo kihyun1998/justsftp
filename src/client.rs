@@ -4,7 +4,7 @@
 use crate::attrs::{AttrsUpdate, FileAttributes};
 use crate::error::{Error, Result, StatusCode};
 use crate::protocol::{packet, DirEntry, Handle, OpenFlags, Request, Response};
-use crate::session::Session;
+use crate::session::{Sent, Session};
 
 /// Whether a watched walk or read carries on after the batch or chunk it was just told about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +34,8 @@ pub struct Download {
     pub stopped: bool,
 }
 
-/// A server handle this crate opened and has not yet closed. Dropped before [`Self::close`] has
-/// run, it queues one `SSH_FXP_CLOSE` and leaves the reply to be discarded
+/// A server handle this crate opened and has not yet closed. Dropped before an
+/// `SSH_FXP_CLOSE` has been queued, it queues one and leaves the reply to be discarded
 /// (docs/map/invariant/every-handle-is-closed.md).
 pub(crate) struct OpenHandle<'a> {
     session: &'a Session,
@@ -60,19 +60,25 @@ impl<'a> OpenHandle<'a> {
         &self.handle
     }
 
+    pub(crate) fn send_close(&mut self) -> Result<Sent> {
+        let sent = self.session.enqueue(Request::Close {
+            handle: self.handle.clone(),
+        })?;
+        self.closed = true;
+        Ok(sent)
+    }
+
     /// Sends `SSH_FXP_CLOSE` on its first poll and waits for the reply.
     pub(crate) async fn close(mut self) -> Result<()> {
-        self.closed = true;
-        self.session.close_handle(&self.handle).await
+        let sent = self.send_close();
+        self.session.status_of(sent).await
     }
 }
 
 impl Drop for OpenHandle<'_> {
     fn drop(&mut self) {
         if !self.closed {
-            let _ = self.session.enqueue(Request::Close {
-                handle: self.handle.clone(),
-            });
+            let _ = self.send_close();
         }
     }
 }
@@ -549,14 +555,10 @@ impl Session {
 
     /// Changes an open file's attributes. An empty update is not sent.
     pub async fn set_stat_handle(&self, handle: &Handle, attrs: AttrsUpdate) -> Result<()> {
-        if attrs.is_empty() {
-            return Ok(());
+        match fset_stat_request(handle, attrs) {
+            Some(req) => self.expect_ok(req).await,
+            None => Ok(()),
         }
-        self.expect_ok(Request::FSetStat {
-            handle: handle.clone(),
-            attrs,
-        })
-        .await
     }
 
     /// Deletes a file. For a directory, use [`Self::rmdir`].
@@ -610,7 +612,11 @@ impl Session {
     }
 
     async fn expect_ok(&self, req: Request) -> Result<()> {
-        status_ok(self.request(req).await)
+        self.status_of(self.enqueue(req)).await
+    }
+
+    pub(crate) async fn status_of(&self, sent: Result<Sent>) -> Result<()> {
+        status_ok(self.reply_to(&mut sent?).await)
     }
 
     async fn expect_handle(&self, req: Request) -> Result<Handle> {
@@ -633,6 +639,13 @@ impl Session {
             other => Err(unexpected("NAME", other)),
         }
     }
+}
+
+pub(crate) fn fset_stat_request(handle: &Handle, attrs: AttrsUpdate) -> Option<Request> {
+    (!attrs.is_empty()).then(|| Request::FSetStat {
+        handle: handle.clone(),
+        attrs,
+    })
 }
 
 /// `Ok` for a `STATUS` of `OK`, and the failure otherwise: `EOF` answers a read or a walk, not this.

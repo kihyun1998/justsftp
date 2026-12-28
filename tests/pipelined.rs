@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 
-use justsftp::{Config, Error, Session, StatusCode, Walk};
+use justsftp::{AttrsUpdate, Config, Error, Session, StatusCode, Walk};
 
 /// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
@@ -15,10 +15,12 @@ const OPEN: u8 = 3;
 const CLOSE: u8 = 4;
 const READ: u8 = 5;
 const WRITE: u8 = 6;
+const FSETSTAT: u8 = 10;
 const STAT: u8 = 17;
 
 const FX_OK: u32 = 0;
 const FX_EOF: u32 = 1;
+const FX_PERMISSION_DENIED: u32 = 3;
 const FX_FAILURE: u32 = 4;
 
 /// The 1-byte handle every `OPEN` here is answered with: `READ` and `WRITE` bodies keep their
@@ -106,6 +108,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Far<S> {
             out.push(self.frame_of(READ).await);
         }
         out
+    }
+
+    /// The next request, already sent with nothing answered since the last one.
+    async fn at_once(&mut self, kind: u8) -> Frame {
+        tokio::time::timeout(Duration::from_secs(1), self.frame_of(kind))
+            .await
+            .unwrap_or_else(|_| panic!("a request of type {kind} waits for an answer"))
     }
 
     /// Nothing else arrives, on virtual time.
@@ -760,24 +769,30 @@ async fn a_known_failure_stops_the_next_write_before_the_queue_is_full() {
     tokio::join!(client, server);
 }
 
-/// `CLOSE` goes out only after every write's reply.
+/// `CLOSE` goes out behind the writes still due, before any of them is answered.
 #[tokio::test(start_paused = true)]
-async fn close_waits_for_the_writes_still_due() {
+async fn close_goes_out_behind_the_writes_still_due() {
     let (session, mut far) = connect().await;
 
     let client = async {
         let mut w = session.write_file_behind(b"/f", depth(2)).await.unwrap();
         w.write(SOME).await.unwrap();
-        w.close().await.result.unwrap();
+        w.write(SOME).await.unwrap();
+        w.close().await
     };
     let server = async {
         far.open().await;
-        let a = far.frame_of(WRITE).await;
+        let a = far.at_once(WRITE).await;
+        let b = far.at_once(WRITE).await;
+        let c = far.at_once(CLOSE).await;
+        for f in [&a, &b, &c] {
+            far.status(f.id, FX_OK).await;
+        }
         far.silent().await;
-        far.status(a.id, FX_OK).await;
-        far.close().await;
     };
-    tokio::join!(client, server);
+    let (closed, ()) = tokio::join!(client, server);
+    assert_eq!(closed.acknowledged, 200);
+    closed.result.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -1267,4 +1282,243 @@ async fn a_refused_close_is_reported_with_the_offset_intact() {
     let (closed, ()) = tokio::join!(client, server);
     assert_eq!(closed.acknowledged, 100);
     assert!(matches!(closed.result, Err(Error::Status(_))), "{closed:?}");
+}
+
+/// Two distinguishable times, so a swapped pair shows.
+fn times() -> AttrsUpdate {
+    AttrsUpdate::new().times(0x0102_0304, 0x0506_0708)
+}
+
+/// Whether the server refused with this code.
+fn refused_with(r: &justsftp::Result<()>, code: StatusCode) -> bool {
+    matches!(r, Err(Error::Status(s)) if s.code == code)
+}
+
+/// A write already reported as failed: only `CLOSE` goes, and no attribute outcome is claimed.
+#[tokio::test(start_paused = true)]
+async fn after_a_reported_failure_no_attribute_update_is_sent() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(2)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        assert!(w.flush().await.is_err());
+        w.close_with(times()).await
+    };
+    let server = async {
+        far.open().await;
+        let a = far.frame_of(WRITE).await;
+        far.status(a.id, FX_FAILURE).await;
+        far.close().await;
+        far.silent().await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert_eq!(closed.acknowledged, 0);
+    assert!(closed.attributes.is_none(), "{closed:?}");
+    assert!(
+        refused_with(&closed.result, StatusCode::Failure),
+        "{closed:?}"
+    );
+}
+
+/// The same where the refusal has landed and no call has reported it yet.
+#[tokio::test(start_paused = true)]
+async fn after_a_failure_that_landed_unread_no_attribute_update_is_sent() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(3)).await.unwrap();
+        for _ in 0..3 {
+            w.write(SOME).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.close_with(times()).await
+    };
+    let server = async {
+        far.open().await;
+        let a = far.frame_of(WRITE).await;
+        let b = far.frame_of(WRITE).await;
+        far.frame_of(WRITE).await;
+        far.status(a.id, FX_OK).await;
+        far.status(b.id, FX_FAILURE).await;
+        far.close().await;
+        far.silent().await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert_eq!(closed.acknowledged, 100);
+    assert!(closed.attributes.is_none(), "{closed:?}");
+    assert!(
+        refused_with(&closed.result, StatusCode::Failure),
+        "{closed:?}"
+    );
+}
+
+/// Finishes a one-write file with an attribute update, the three requests taken off the wire before
+/// they are answered with these codes.
+async fn finish_answered(write: u32, update: u32, close: u32) -> justsftp::Closed {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(1)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        w.close_with(times()).await
+    };
+    let server = async {
+        far.open().await;
+        let a = far.at_once(WRITE).await;
+        let t = far.at_once(FSETSTAT).await;
+        let c = far.at_once(CLOSE).await;
+        assert_eq!(
+            t.body[4..],
+            [0, 0, 0, 1, HANDLE, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8],
+            "the handle, the times flag, atime and mtime"
+        );
+        far.status(a.id, write).await;
+        far.status(t.id, update).await;
+        far.status(c.id, close).await;
+        far.silent().await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert_eq!(session.in_flight(), 0);
+    closed
+}
+
+/// The write, the attribute update and the close are all sent before the server answers any.
+#[tokio::test(start_paused = true)]
+async fn an_attribute_update_and_the_close_go_out_with_the_writes_still_due() {
+    let closed = finish_answered(FX_OK, FX_OK, FX_OK).await;
+    assert_eq!(closed.acknowledged, 100);
+    assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
+    closed.result.unwrap();
+}
+
+/// A write refused once the update is on its way: the update's own outcome is still reported.
+#[tokio::test(start_paused = true)]
+async fn a_refused_write_is_told_apart_from_the_attribute_update() {
+    let closed = finish_answered(FX_FAILURE, FX_OK, FX_OK).await;
+    assert_eq!(closed.acknowledged, 0);
+    assert!(
+        refused_with(&closed.result, StatusCode::Failure),
+        "{closed:?}"
+    );
+    assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_attribute_update_leaves_the_result_ok() {
+    let closed = finish_answered(FX_OK, FX_PERMISSION_DENIED, FX_OK).await;
+    assert_eq!(closed.acknowledged, 100);
+    let attributes = closed.attributes.as_ref().expect("an update was sent");
+    assert!(
+        refused_with(attributes, StatusCode::PermissionDenied),
+        "{closed:?}"
+    );
+    closed.result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_close_is_told_apart_from_the_attribute_update() {
+    let closed = finish_answered(FX_OK, FX_OK, FX_FAILURE).await;
+    assert_eq!(closed.acknowledged, 100);
+    assert!(
+        refused_with(&closed.result, StatusCode::Failure),
+        "{closed:?}"
+    );
+    assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
+}
+
+/// The write's refusal comes first in `result`, not the close's.
+#[tokio::test(start_paused = true)]
+async fn a_refused_write_and_a_refused_close_report_the_write() {
+    let closed = finish_answered(FX_PERMISSION_DENIED, FX_OK, FX_FAILURE).await;
+    assert!(
+        refused_with(&closed.result, StatusCode::PermissionDenied),
+        "{closed:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_empty_attribute_update_is_not_sent() {
+    let (session, mut far) = connect().await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(1)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        w.close_with(AttrsUpdate::new()).await
+    };
+    let server = async {
+        far.open().await;
+        let a = far.at_once(WRITE).await;
+        let c = far.at_once(CLOSE).await;
+        far.status(a.id, FX_OK).await;
+        far.status(c.id, FX_OK).await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert!(closed.attributes.is_none(), "{closed:?}");
+    closed.result.unwrap();
+}
+
+/// An update this client could not send is reported in `attributes`, and `CLOSE` still goes. With a
+/// 24-byte ceiling `OPEN` is 23 bytes, `FSETSTAT` with times 26 and `CLOSE` 14.
+#[tokio::test(start_paused = true)]
+async fn an_attribute_update_that_cannot_be_sent_still_closes() {
+    let config = Config {
+        max_outbound_packet: 24,
+        ..Config::default()
+    };
+    let (session, mut far) = connect_with(config, 256 * 1024).await;
+
+    let client = async {
+        let w = session.write_file_behind(b"/f", depth(1)).await.unwrap();
+        w.close_with(times()).await
+    };
+    let server = async {
+        far.open().await;
+        far.close().await;
+        far.silent().await;
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert!(
+        matches!(
+            closed.attributes,
+            Some(Err(Error::TooLong { len: 26, limit: 24 }))
+        ),
+        "{closed:?}"
+    );
+    closed.result.unwrap();
+}
+
+/// Each reply still gets its own budget: four replies 2 s apart against a 3 s budget complete, though
+/// `CLOSE` was sent 8 s before its own.
+#[tokio::test(start_paused = true)]
+async fn finishing_gives_each_reply_its_own_budget() {
+    let config = Config {
+        request_timeout: Duration::from_secs(3),
+        ..Config::default()
+    };
+    let (session, mut far) = connect_with(config, 256 * 1024).await;
+
+    let client = async {
+        let mut w = session.write_file_behind(b"/f", depth(2)).await.unwrap();
+        w.write(SOME).await.unwrap();
+        w.write(SOME).await.unwrap();
+        w.close_with(times()).await
+    };
+    let server = async {
+        far.open().await;
+        let sent = [
+            far.at_once(WRITE).await,
+            far.at_once(WRITE).await,
+            far.at_once(FSETSTAT).await,
+            far.at_once(CLOSE).await,
+        ];
+        for f in &sent {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            far.status(f.id, FX_OK).await;
+        }
+    };
+    let (closed, ()) = tokio::join!(client, server);
+    assert_eq!(closed.acknowledged, 200);
+    assert!(matches!(closed.attributes, Some(Ok(()))), "{closed:?}");
+    closed.result.unwrap();
 }

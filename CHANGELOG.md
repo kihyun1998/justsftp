@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** `Closed` has a new public field, `attributes`. Code that builds a `Closed` or matches it
+  without `..` needs it.
+- `WriteBehind::close_with` changes a file's attributes, its times for one, as it closes it. The update
+  goes by handle, and its outcome is in `Closed::attributes`, apart from `Closed::result`.
+- `WriteBehind::close` sends `CLOSE` behind the writes still outstanding instead of after their replies,
+  so finishing a file waits one round trip less.
+
 ## 0.2.0
 
 - `ReadAhead` and `WriteBehind` keep up to a caller-chosen depth of requests outstanding on one file,

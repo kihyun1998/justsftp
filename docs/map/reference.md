@@ -11,7 +11,8 @@ Versions read:
 - **openssh-sftp-protocol 0.24.2** and **ssh_format 0.14.2** — what `openssh-sftp-client` 0.15.8
   resolves to.
 - **OpenSSH portable** `master` at `ccc26c76cd47` — `PROTOCOL`, `sftp-server.c`, `sftp-client.c`.
-- **OpenSSH portable** at `102bee7f3a87` — the transfer loops, rows R46 to R52.
+- **OpenSSH portable** at `102bee7f3a87` — the transfer loops, rows R46 to R52, and finishing an upload,
+  rows R60 to R62.
 - **russh 0.63.1** — what PenTerm depends on, and what the throughput was measured over.
 - **tokio 1.53.1** — from the local cargo registry, rows R56 and R57.
 - **draft-ietf-secsh-filexfer-02** (SFTP v3) and **RFC 4251**.
@@ -125,6 +126,9 @@ At `102bee7f3a87`:
 | R50 | `sftp-client.c:1790-1795`, `:2219-2226` | the highest acknowledged offset and the highest contiguous one are tracked apart, with a flag for reordering. |
 | R51 | `sftp-client.c:2185-2186`, `:2202-2203` | an upload waits at the first request and at `num_requests` outstanding; a failure is remembered, sending stops, and the remaining acks are taken. |
 | R52 | `channels.h:224-225` | `CHAN_SES_PACKET_DEFAULT` 32 KiB and `CHAN_SES_WINDOW_DEFAULT` 64 of them. |
+| R60 | `sftp-server.c:1820-1892` | `process` takes one packet off the queue and runs its handler to the end before the next. |
+| R61 | `sftp-server.c:1026-1088` | `process_fsetstat` changes the open file: size, permissions, times, then owner, and answers with the last failure among them. |
+| R62 | `sftp-client.c:2261-2269` | after an upload, `sftp_fsetstat` if attributes are kept, then `sftp_close`, each waiting for its reply; the first's failure does not change the result. |
 
 ## russh
 
@@ -144,6 +148,8 @@ At `102bee7f3a87`:
 
 - **draft-ietf-secsh-filexfer-02** — § 3 (framing), § 4 (`SSH_FXP_VERSION` extensions run to the
   end), § 5 (attributes; permissions *"a bit mask of file permissions as defined by posix"*),
+  § 6.1 (requests on one file are processed *"in the order in which they are received"*, with the results
+  of sending them *"one at a time"*; replies may come in any order),
   § 6.3 (`OPEN` carries attributes), § 6.4 (*"this may return fewer bytes than requested"*), § 6.10
   (`SYMLINK` argument order), § 6.11 (`REALPATH` reply attributes are dummy), § 7 (status codes),
   § 10.1 (v3 added STATUS's message and language tag).

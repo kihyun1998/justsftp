@@ -88,7 +88,8 @@ Plus `FileType`, read from the POSIX mode word, and the `ATTR_EXTENDED` tail.
 - [Path verbs](path-verbs.md) — `set_stat` relies on no value read from a server being able to become
   an `AttrsUpdate`; adding a conversion reopens the truncation this split prevents.
 - [File transfer](file-transfer.md) — `open_file_with` and every `OPEN` send an `AttrsUpdate`; an
-  empty one that gains a field changes every file this crate creates.
+  empty one that gains a field changes every file this crate creates. `WriteBehind::close_with` sends one
+  by handle, and `is_empty` decides whether it does.
 
 ## Known holes / open
 

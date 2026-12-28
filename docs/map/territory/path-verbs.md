@@ -33,7 +33,7 @@ reply's shape.
   `Session::stat`, `Session::lstat`, `Session::fstat`, `Session::set_stat`,
   `Session::set_stat_handle`, `Session::remove`, `Session::rename`, `Session::mkdir`,
   `Session::rmdir`, `Session::read_link`, `expect_ok`, `expect_handle`, `expect_attrs`,
-  `expect_name`, `unexpected`
+  `expect_name`, `status_of`, `fset_stat_request`, `unexpected`
 
 ## Reference behaviour
 
@@ -45,14 +45,16 @@ reply's shape.
 
 ## Blast radius
 
-- [File attributes](file-attributes.md) — `set_stat` and `open_file_with` are safe only while an
-  `AttrsUpdate` starts empty and cannot come from a read value.
+- [File attributes](file-attributes.md) — `set_stat`, `set_stat_handle` and `open_file_with` are safe
+  only while an `AttrsUpdate` starts empty and cannot come from a read value.
 - [Packets](packets.md) — `rename`'s argument order and `open_file`'s mandatory attributes block live
   in `Request::encode`; these verbs cannot enforce them.
 - [Errors](errors.md) — a caller branches on `Error::Status` here, because `unexpected` turns a
   failing `STATUS` into it whatever reply the verb wanted.
-- [File transfer](file-transfer.md) and [listing](listing.md) — their loops rely on `close_handle`
-  and `open_file`; a change to either changes how every loop ends and starts.
+- [File transfer](file-transfer.md) and [listing](listing.md) — their loops open with `open_file` or
+  `open_dir`, so a change there changes how every loop starts. They close through `OpenHandle`;
+  `close_handle` is for a caller's raw `Handle` only. `fset_stat_request` holds the empty-update rule for
+  `set_stat_handle` and for `WriteBehind::close_with`.
 
 ## Known holes / open
 

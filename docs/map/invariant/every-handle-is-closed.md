@@ -7,7 +7,8 @@ failure, **on a stop, and when its future is dropped**. `ReadFile`, `WriteFile`,
 `WriteBehind` close on `close` or, failing that, on drop, exactly once, so `close` is how a caller learns
 the result rather than what prevents a leak. A raw `Handle` from `open_dir`, `open_file` or
 `open_file_with` stays the caller's to close with `close_handle`: it is a public, cloneable value, and
-nothing can tell which copy is the last.
+nothing can tell which copy is the last. A `CLOSE` that could not be queued counts as not sent, so
+`OpenHandle`'s `Drop` tries once more (`a_close_that_could_not_be_queued_goes_out_on_drop`).
 
 **It holds while an `OPEN` or `OPENDIR` is due and nobody is left to receive its reply**: a future
 dropped then, or one that gave up with `Timeout` or `WriteTimeout`. The session keeps the request's id
@@ -23,10 +24,10 @@ It does not hold once the reader has ended while the stream stays up, as after a
 ## Why it is cross-cutting
 
 `list_dir_watched`, `read_file_watched`, `read_file_ahead_watched` and `write_file_watched` do not
-call each other, and
-`close_handle` cannot hold this: the fact is that each loop reaches it on every exit path. `OpenHandle`
-holds the drop path and the once-only rule for all of them; what each loop still arranges is reaching
-`close` and reporting its result. `Session::close` is the far end of the same fact, in another territory.
+call each other, and no one of them can hold this: the fact is that each closes on every exit path.
+`OpenHandle` holds the drop path and the once-only rule for all of them; what each loop still arranges
+is reaching `close` and reporting its result. `Session::close` is the far end of the same fact, in
+another territory.
 
 - **A server has a finite number of open handles**, and leaking one per listing or transfer
   exhausts them. A user who stops several slow listings or cancels several large downloads would
@@ -48,8 +49,8 @@ holds the drop path and the once-only rule for all of them; what each loop still
   walk's error, then the close's.
 - [File transfer](../territory/file-transfer.md) — `read_file_watched` and `write_file_watched` are
   built on `ReadFile` / `WriteFile`, and `read_file_ahead_watched` on `ReadAhead`; all of them hold an
-  `OpenHandle`, the one place a handle is closed. `WriteBehind`'s `close` closes whichever way its flush
-  ends.
+  `OpenHandle`, the one place a handle is closed. `WriteBehind`'s `close` and `close_with` send `CLOSE`
+  before they learn how the writes went, so it goes whichever way that is.
 - [Request pairing](../territory/request-pairing.md) — an open nobody is left to answer is closed from
   the reply path.
 - [Session lifetime](../territory/session-lifetime.md) — `Session::close` drains the writer's queue
@@ -79,5 +80,5 @@ Any new request whose reply carries a handle (it joins `OPEN` and `OPENDIR` wher
 `opening`), any new loop that holds a server handle, and any change that keeps requests outstanding when a loop
 ends. A read's late reply needs no draining for the session's sake, because a reply nobody waits for
 is dropped, but `CLOSE`'s reply comes after it on a server answering in order, so its clock would count
-them; a write's must be taken before the close, since that is how a failure is learned
+them; a write's must be taken, since that is how a failure is learned, before or after `CLOSE` is sent
 ([file transfer](../territory/file-transfer.md)).

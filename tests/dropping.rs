@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use justsftp::{Config, Error, Feed, OpenFlags, Session, Walk};
+use justsftp::{AttrsUpdate, Config, Error, Feed, OpenFlags, Session, Walk};
 
 /// `SSH_FXP_VERSION`, version 3, no extensions.
 const VERSION_REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x05, 0x02, 0x00, 0x00, 0x00, 0x03];
@@ -14,6 +14,7 @@ const OPEN: u8 = 3;
 const CLOSE: u8 = 4;
 const READ: u8 = 5;
 const WRITE: u8 = 6;
+const FSETSTAT: u8 = 10;
 const OPENDIR: u8 = 11;
 const READDIR: u8 = 12;
 const STAT: u8 = 17;
@@ -476,6 +477,32 @@ async fn a_write_behind_close_dropped_while_waiting_sends_one_close() {
     let mut w = w.unwrap();
     w.write(&[0; 10]).await.unwrap();
     assert!(tokio::time::timeout(LET_GO, w.close()).await.is_err());
+    assert_eq!(far.settle().await, [WRITE, CLOSE]);
+    still_works(&session, &mut far).await;
+}
+
+/// A `close_with` dropped while it waits has already sent everything, and sends nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_close_with_dropped_while_waiting_sends_one_close() {
+    let (session, mut far) = connect().await;
+    let (w, ()) = tokio::join!(session.write_file_behind(b"/f", depth(2)), far.open(OPEN));
+    let mut w = w.unwrap();
+    w.write(&[0; 10]).await.unwrap();
+    let times = AttrsUpdate::new().times(1, 2);
+    let waited = tokio::time::timeout(LET_GO, w.close_with(times)).await;
+    assert!(waited.is_err(), "nothing was answered");
+    assert_eq!(far.settle().await, [WRITE, FSETSTAT, CLOSE]);
+    still_works(&session, &mut far).await;
+}
+
+/// A `close_with` never polled has sent no update, and dropping it is dropping the value.
+#[tokio::test(start_paused = true)]
+async fn a_close_with_never_polled_sends_one_close_and_no_update() {
+    let (session, mut far) = connect().await;
+    let (w, ()) = tokio::join!(session.write_file_behind(b"/f", depth(2)), far.open(OPEN));
+    let mut w = w.unwrap();
+    w.write(&[0; 10]).await.unwrap();
+    drop(w.close_with(AttrsUpdate::new().times(1, 2)));
     assert_eq!(far.settle().await, [WRITE, CLOSE]);
     still_works(&session, &mut far).await;
 }

@@ -13,7 +13,8 @@ how much moved and whether it was the whole file.
 No record in this repository. The maintainer's decisions and their reasons are on
 [#1](https://github.com/kihyun1998/justsftp/issues/1#issuecomment-6677251816) (pipelining) and
 [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862) (closing on drop,
-`Closed`), 2026-11-06, and are marked below.
+`Closed`), 2026-11-06, and are marked below. Those marked #5 were made on 2026-12-28 for
+[#5](https://github.com/kihyun1998/justsftp/issues/5) (finishing an upload in one wait).
 
 ## Design model
 
@@ -54,7 +55,7 @@ No record in this repository. The maintainer's decisions and their reasons are o
   `await` — a remote-to-remote copy awaits the far side's read inside the loop. Pushing is the shape
   that lets an async source drive an async sink.
 - **`close` reports; `OpenHandle` guarantees.** Each open type holds an `OpenHandle`, whose `Drop` queues
-  one `CLOSE` unless `close` has begun ([every handle is closed](../invariant/every-handle-is-closed.md)).
+  one `CLOSE` unless one was queued already ([every handle is closed](../invariant/every-handle-is-closed.md)).
   Against OpenSSH 9.6, 2026-11-06, dropping an open file was refused at drop 10,237 before that (limit
   stated 10,235), and not in 12,000 after it.
 - **`write_file` creates and truncates.** Opening without `TRUNCATE` leaves the tail of a longer
@@ -106,8 +107,8 @@ No record in this repository. The maintainer's decisions and their reasons are o
   asks again from `offset`, the contract `ReadFile::next` already has, so a retry needs no reopening
   unless the caller wants one. A stop therefore sends nothing further.
 - **`ReadAhead::close` takes the replies still due before it sends `CLOSE`, on the front's clock.** A
-  server answering in order puts `CLOSE`'s reply behind them, so sending it first costs no time and
-  charges all of them to one budget: a stop on a slow link came back `Timeout`, losing
+  server answering in order puts `CLOSE`'s reply behind them, so waiting on that reply alone charges all
+  of them to one budget: a stop on a slow link came back `Timeout`, losing
   `Download::stopped` (`a_stop_on_a_slow_link_still_says_it_stopped`). A reply that does not come in
   time ends the wait, and `CLOSE` still goes.
 - **`ReadAhead` refuses a reply longer than asked** (`TooLong`), since it would overlap the next offset;
@@ -124,11 +125,28 @@ No record in this repository. The maintainer's decisions and their reasons are o
   would change a server's file unasked (maintainer, 2026-11-06). `depth` is `NonZeroUsize` and a read's
   `chunk_len` is `NonZeroU32`, so no check is needed for a queue that could never be sent or a read that
   could never advance.
-- **Both `close`s wait before they send `CLOSE`, unlike every other close here.** Dropped while waiting,
-  `CLOSE` goes out at once from `OpenHandle`'s `Drop`, so an outer timeout on either does not leak. None
-  is built in (#3). On `WriteBehind` it does lose `Closed` and with it the resume point. A caller needing
-  both bounds `flush`, reads `acknowledged` and drops the value; calling `close` afterwards would wait for
-  the same writes again. Whether that is enough was not decided.
+- **`WriteBehind` finishes in one wait** (maintainer, #5: both `close` and `close_with`, rather than
+  `close_with` alone). `close_with` queues `FSETSTAT` and `CLOSE` behind the outstanding writes on its
+  first poll, with no await between them, then takes the replies in that order, each on its own clock.
+  `close` is `close_with` with an empty update. It rests on § 6.1: requests on one file have the results
+  they would have sent one at a time, so a refused write is still learned from its own reply, and times
+  set before `CLOSE` stay. OpenSSH's server handles one packet at a time (R60); its client sends the same
+  requests and waits for each (R62).
+- **The update has an outcome of its own, `Closed::attributes`** (maintainer, #5), so a caller can treat
+  refused times as harmless. It is `None` when nothing was asked for or the update was left out, and an
+  `Err` when this client could not send it, since `None` beside an `Ok` result would hide that.
+- **No update goes out once a write is known to have failed** (maintainer, #5): a partial file should not
+  carry the source's times. *Known* is a failure already reported, or one whose reply has landed with
+  every reply before it. A write refused later cannot be caught, and the server then applies the update to
+  the partial file; the public docs say so.
+- **After a write fails, the update's outcome can be a false `Timeout` or `WriteTimeout`.** The replies
+  still due are given up, above, so the update's clock also counts the writes ahead of it. `CLOSE`'s clock
+  did so before #5 too, where the write's failure comes first in `result` and hides it.
+- **Dropping either `close` does not leak, and no timeout is built in** (#3). `WriteBehind` has sent
+  `CLOSE` by then; `ReadAhead` waits before it does, and `OpenHandle`'s `Drop` sends it. On `WriteBehind`
+  a drop does lose `Closed` and with it the resume point. A caller needing both bounds `flush`, reads
+  `acknowledged` and drops the value; calling `close` afterwards would wait for the same writes again.
+  Whether that is enough was not decided.
 - **`WriteBehind::close` returns `Closed`, not a `Result`** (maintainer, 2026-11-06,
   [#3](https://github.com/kihyun1998/justsftp/issues/3#issuecomment-6678954862)). It consumes the value, so
   a failure reported any other way would take the resume point with it. The other `close`s keep
@@ -139,6 +157,12 @@ No record in this repository. The maintainer's decisions and their reasons are o
   Every file matched byte for byte, including 320 real short replies from asking above what
   `sftp-server` hands out at once. Cutting the link mid-upload six times left a correct prefix up to
   `acknowledged`, with the file longer than it and, since writes reached that server in order, no hole.
+- **Finishing a one-write file with its times took 108 ms against 326 ms one request after another**, at
+  RTT 100 ms: medians of 9, from the write to the last reply, 2026-12-28, this crate against OpenSSH
+  9.6p1's `sftp-server` in WSL2 over a pipe, not through `sshd`, its answers held back 100 ms. Without
+  the delay, four 32 KiB writes, the update and `CLOSE` left the right bytes and the mtime asked for;
+  a refused `chown` was in `attributes` alone; writes to `/dev/full` were in `result`; and 12,000 files
+  opened and finished on one session, past its stated limit of 10,235 handles.
 - **Asking above the server's length looked slower with no delay, on two runs each**: 8 requests moved
   104 and 269 MB/s against 402 and 591 at the length it states. Too few runs to say by how much, or
   whether at all, given the next item.
@@ -155,7 +179,7 @@ No record in this repository. The maintainer's decisions and their reasons are o
   `Session::overwrite_file`, `Session::write_file_from`, `Session::write_file_watched`,
   `Session::write`
 - `src/pipeline.rs` — `ReadAhead` (`next`, `offset`, `close`), `WriteBehind` (`write`, `flush`,
-  `acknowledged`, `offset`, `max_chunk`, `close`), `Closed`, `Session::read_file_ahead`,
+  `acknowledged`, `offset`, `max_chunk`, `close`, `close_with`), `Closed`, `Session::read_file_ahead`,
   `Session::read_file_ahead_from`, `Session::read_file_ahead_watched`, `Session::write_file_behind`,
   `Session::write_file_behind_from`
 - `tests/download.rs`, `tests/upload.rs`, `tests/pipelined.rs`, `tests/dropping.rs`
@@ -199,7 +223,11 @@ No record in this repository. The maintainer's decisions and their reasons are o
 - **What a ramp would save on many small files is unmeasured**, and so is whether shrinking requests
   would recover what a server short on every request costs at a real RTT.
 - **`close` has no overall deadline of its own.** A server answering just inside each budget can hold it
-  for `depth` times the two budgets; a caller bounds it from outside.
+  for the two budgets once per request still due, `CLOSE` and an update included; a caller bounds it from
+  outside.
+- **`ReadAhead::close` still waits before it sends `CLOSE`**, so by reading a stop costs a
+  round trip more than it needs. Sending `CLOSE` first and then taking the replies in order, as
+  `WriteBehind` does, would keep the clocks right. Left alone in #5.
 - **A length of 0 is still accepted on the older paths.** `ReadAhead`'s `chunk_len` is a `NonZeroU32`, but
   `read_file_watched` and `ReadFile::next` take a `u32`: answered with `EOF`, 0 reports a complete empty
   file, and answered with empty `DATA`, empty chunks forever. Changing them is a breaking change.

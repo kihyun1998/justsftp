@@ -701,6 +701,34 @@ mod tests {
         reader.join().unwrap();
     }
 
+    /// A `CLOSE` refused before it was sent, here for its id, goes out when the file is let go of.
+    /// Mutation: set `closed` before the enqueue in `OpenHandle::send_close`.
+    #[tokio::test]
+    async fn a_close_that_could_not_be_queued_goes_out_on_drop() {
+        let (near, mut far) = tokio::io::duplex(1024);
+        let handshake = async {
+            read_packet(&mut far, 1024).await.unwrap();
+            far.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).await.unwrap();
+        };
+        let (session, ()) = tokio::join!(Session::open(near, Config::default()), handshake);
+        let session = session.unwrap();
+        lock(&session.outbox.pending).abandoned.insert(5);
+        session.outbox.next_id.store(5, Ordering::Relaxed);
+
+        let open = crate::client::OpenHandle::new(&session, Handle(vec![0xAB]));
+        let closed = open.close().await;
+        assert!(
+            matches!(closed, Err(Error::RequestIdInUse(5))),
+            "{closed:?}"
+        );
+        let (kind, body) =
+            tokio::time::timeout(Duration::from_secs(5), read_packet(&mut far, 1024))
+                .await
+                .expect("a CLOSE is queued")
+                .unwrap();
+        assert_eq!((kind, &body[4..]), (packet::CLOSE, &[0, 0, 0, 1, 0xAB][..]));
+    }
+
     /// An abandoned id still has a reply on its way, so it cannot be given to a new request.
     #[test]
     fn an_abandoned_id_is_not_reused() {
