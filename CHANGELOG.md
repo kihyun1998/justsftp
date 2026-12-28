@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **Breaking:** `Closed` has a new public field, `attributes`. Code that builds a `Closed` or matches it
   without `..` needs it.
